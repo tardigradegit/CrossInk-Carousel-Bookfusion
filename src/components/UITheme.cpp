@@ -1,4 +1,3 @@
-#include "components/themes/lyra/LyraFlowTheme.h"
 #include "UITheme.h"
 
 #include <FsHelpers.h>
@@ -24,6 +23,7 @@
 #include "components/themes/dashboard/DashboardTheme.h"
 #include "components/themes/lyra/Lyra3CoversTheme.h"
 #include "components/themes/lyra/LyraCarouselTheme.h"
+#include "components/themes/lyra/LyraFlowTheme.h"
 #include "components/themes/lyra/LyraTheme.h"
 #include "components/themes/minimal/MinimalTheme.h"
 #include "components/themes/roundedraff/RoundedRaffTheme.h"

@@ -1,200 +1,70 @@
-# CrossInk Carousel with BookFusion · Xteink X4
+# CrossInk Carousel · BookFusion Edition
 
-This branch brings the original X4 fork forward to [CrossInk 2.0.0](https://github.com/uxjulia/CrossInk/releases/tag/v2.0.0).
-Back up the SD card, including the hidden `/.crosspoint` directory, before testing.
-The documentation below this section is upstream's. Upstream installer links install standard CrossInk.
+Firmware for the **Xteink X4** based on [CrossInk 2.0.0](https://github.com/uxjulia/CrossInk/releases/tag/v2.0.0). Browse covers in the Flow carousel, download books from BookFusion, and use CrossPoint Sync for reading progress, stats, and clippings.
 
-## Using both sync services
+**Testing branch.** Back up your SD card, including the hidden `/.crosspoint` folder, before trying a build. This port targets the original X4. Hardware testing is still needed. The standard CrossInk installer installs upstream firmware and will replace the custom features.
 
-* In **Settings → System → Sync Server**, select CrossPoint and sign in. Under **What to Sync**, choose whether to include stats and clippings. Use **Sync Book** in the reader or **Sync Books** in File Transfer. See [sync options and conflict handling](docs/reading-stats-sync.md).
-* In **Settings → System → BookFusion Sync**, link your account. Browse the library there or in **File Transfer**. For a downloaded EPUB with its BookFusion ID, open the reader's Location tab and choose **BookFusion Sync** to compare progress and upload or apply a position.
-* The two actions are independent. Check the position before uploading to the other service. The firmware does not copy data directly between accounts.
+## Which sync button should I use?
 
-## Cover browsing
+| Goal | Where to go |
+| --- | --- |
+| Sync the current book with CrossPoint Sync | Reader menu → **Sync Book** |
+| Sync multiple books | File Transfer → **Sync Books** |
+| Sync one folder | Browse Files → highlight the folder → hold Confirm → **Sync Folder** |
+| Browse and download BookFusion titles | File Transfer → **BookFusion** after linking |
+| Compare a downloaded EPUB with BookFusion | Reader menu → **BookFusion Sync**, beside **Sync Book** |
 
-* Select **Flow** under Display and choose 3 or 5 covers under **Carousel Size**. Use Left and Right to browse, Up or Down to switch rows, and Confirm to open. Open Reading Stats from Flow Home for the browsable book view. The reader keeps CrossInk's detailed stats and editing tools.
-* Set Recent Books View to Grid and sort the Library by Recently Read. In the Books folder on X4, hold Back for one second to switch between list and grid. Folders and non-EPUB files remain selectable by name.
-* The first import of the old fork's settings remaps its theme numbers. If you have already used newer CrossInk firmware, its existing crossink-settings.json takes precedence. Re-select Flow if needed.
+The accounts work independently. For example, if you read ahead in the BookFusion app, choose **BookFusion Sync → Apply remote progress** on the X4. Check the page, then use **Sync Book** to share that position with CrossPoint Sync. Each service has its own copy of your progress.
 
----
+### Set up CrossPoint Sync
 
-> **This is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader)** with a focus on improved fonts and minimal reading stats.
+1. Open **Settings → System → Sync Server**. The default CrossPoint server is `https://sync.crosspointreader.com`.
+2. Enter your username and password. Choose **Sign Up** for a new account or **Authenticate** for an existing one.
+3. Use the same account, server, and **Document Matching** setting on all readers.
+4. Under **What to Sync**, enable **Reading Stats** and **Clippings** if you want them. Both start off. The **Sync Behavior** setting controls how conflicts are handled.
 
-### Supported Devices
+See [Reading Stats Sync](docs/reading-stats-sync.md) for bulk sync, server compatibility, and privacy settings. A KOReader-compatible server can sync progress. Stats and clippings require a compatible CrossPoint Sync server.
 
-- Xteink X3
-- Xteink X4
-- Xteink X4 Pro
-- Xteink X4 Classic
-- Seeed Studio Sticky
-- EEGO Reader A4
-- BOOX Picco
+### Link BookFusion
 
-## What's different in this fork
+1. Open **Settings → System → BookFusion Sync → Link Account** and connect to Wi-Fi.
+2. Scan the QR code or open the displayed address on your phone. Enter the pairing code and approve the request.
+3. Open **File Transfer → BookFusion**, choose a title, and wait for the download to finish. Downloads go to the root of the SD card.
+4. Open the downloaded EPUB and choose **BookFusion Sync**. Check the local and remote progress before choosing **Apply remote progress** or **Upload local progress**.
 
-My goal with this fork was to maintain the core Crosspoint firmware while integrating my preferred typography and some lightweight reading statistics. I’ve focused on keeping the underlying system stable while layering in a few "nice-to-have" features and UI refinements along the way.
+**Missing the BookFusion Sync action?** Check that your account is linked and you opened the original download. The device looks up the BookFusion ID by file path. Renaming or moving an EPUB breaks that association. A sideloaded copy still has the usual CrossPoint sync options.
 
-<table>
-  <tr>
-    <td align="center">
-      <img src="./docs/images/bitter-small-15-margin.jpg" alt="Font: Bitter, Size: 12 pt, Margin: 15" /><br/>
-      <em>Font: Bitter, Size: 12 pt, Margin: 15</em>
-    </td>
-    <td align="center">
-      <img src="./docs/images/reading-stats.jpg" alt="Reading Stats with custom front button mapping shown" /><br/>
-      <em>Reading Stats with custom front button mapping shown</em>
-    </td>
-  </tr>
-</table>
+The inherited BookFusion client skips TLS certificate verification. Use a trusted network and keep SD card backups private. They contain the saved account token.
 
-### Highlights
+## Browse by cover
 
-- Editable SD language files with persistent caching. See [language setup and translation instructions](docs/languages.md).
-- New reader fonts: Lexend Deca and Bitter.
-- Music notation and selected supplemental Unicode glyph support to be able to render Project Hail Mary accurately.
-- Added a custom `Minimal` theme and sleep screen option for the minimalists out there.
-- Added a custom `Dashboard` theme and sleep screen option for reading stats enthusiasts.
-- Reader font sizes: 10 to 16 pt built in on Xteink X3/X4. X4 Classic, X4 Pro, Sticky, and EEGO A4 use scalable fonts with 1 pt steps from 8 to 22 pt.
-- Added ~~strikethrough~~ support.
-- Made <u>underlines</u> thicker for better visibility.
-- Added support for `<hr>` section breaks.
-- Added support for "redaction" style rendering.
-- Added improved support for tables with simple markup.
-- Added ability to add bookmarks.
-- Added ability to remap front buttons that only applies in the reader.
-- Added Focus Reading and Guide Dots as optional reader modes.
-- Added Force Paragraph Indents for books that render as one giant wall of text.
-- Added ability to pin a sleep image as a favorite. The favorited image will always be displayed when your sleep settings are set to `Custom` or `Cover + Custom` (when no cover is available).
-- Added more in-reader control remapping options for side buttons, short power button clicks, and long-press menu actions, and more.
-- Added ability to mark a book as finished from the in-book menu. A pop-up will also display once 99% of the book is reached. This status allows tracking of total books read.
-- Added ability to move finished books to "Read" folder.
-- In-book menu to quickly adjust reader options without having to exit the book.
-- Reading stats: total books read, total reading time, number of sessions, pages turned, average session time, pages turned per minute. You can also set your reading stats as your sleep screen.
-- All-time reading stats [syncing](./docs/reading-stats-sync.md) between two CrossInk devices.
-- Reading [progress sync](./docs/nearby-position-sync.md) between two CrossInk devices.
-- Added customizable Auto Page Turn Interval (anything between 5-120 seconds).
-- A Library screen that lists every book on the SD card, with search, sorting, and a list or cover grid view for recently opened books.
-- To view a more detailed list for each version, visit the [releases](https://github.com/uxjulia/CrossInk/releases) page to read release notes.
+| Feature | How to use it |
+| --- | --- |
+| Flow carousel | Choose **Settings → Display → UI Theme → Flow**. Under **Carousel Size**, pick 5 covers or 3 larger covers. |
+| Home controls | Left and Right move within a row. Up or Down switches between covers and menu icons. Confirm opens the selection. |
+| Recent books | In Library settings, set **Recently Opened View** to **Grid**. Choose **Recently Opened** in the Library to see nine covers per page. |
+| Books folder | In Browse Files, open `/books` or `/Books` and hold Back for one second to toggle the grid. The first view generates missing EPUB thumbnails. Folders and other file types remain selectable by name. |
+| Reading stats | From Flow Home, open Reading Stats for a book with stats. Cycle between recent books and press Confirm to open one. The reader menu keeps CrossInk's detailed stats and date editing. |
 
----
+Upgrading from 1.4.2? When importing the old fork's `settings.json`, the firmware translates the theme numbers for Flow, RoundedRaff, and Lyra Carousel. An existing `crossink-settings.json` takes priority. If you already tried standard CrossInk, you may need to select Flow again.
 
-### Reader Fonts
+## Get the X4 firmware
 
-The default fonts have been replaced with Lexend Deca and Bitter. These fonts have been chosen specifically to improve reading fluency and e-ink performance. These 'sturdier' typefaces feature uniform stroke weights and open geometries, allowing the X4/X3 to render crisp, high-contrast text with font-aliasing on while significantly reducing ghosting and artifacts.
+Check [this fork's releases](https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion/releases) for published versions. A branch build can be newer than the latest release. The updater checks this fork's releases. It does not install branch commits.
 
-- [Lexend Deca](https://fonts.google.com/specimen/Lexend+Deca) - A research-backed sans-serif typeface designed to improve reading fluency. Lexend was engineered based on the theory that reading issues are often a design problem (visual crowding) rather than a cognitive one.
-- [Bitter](https://fonts.google.com/specimen/Bitter) - A "contemporary" slab serif typeface for text, it is specially designed for comfortably reading on digital screens. The consistent stroke weight of Bitter helps it render particularly well on e-ink devices. The medium weight has been chosen specifically for improved rendering on the X4/X3.
+To download a test build, open [GitHub Actions](https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion/actions), select a successful **X4 and CrossPoint Sync** run for this branch, and look under **Artifacts** for **CrossInk-X4-BookFusion**. Extract the ZIP before copying the firmware.
 
-The UI now uses [Inter](https://fonts.google.com/specimen/Inter) as the display font which has improved readability at smaller sizes.
-
-### Music and Supplemental Glyphs
-
-- Built-in reader fonts include music notation, selected Cyrillic glyphs, and the Project Hail Mary CJK fallback ranges. Additional SD-card fonts retain emoji fallback support.
-
----
-
-### Font Sizes
-
-- Xteink X3 and X4: built-in reader font sizes are 10 pt, 12 pt, 14 pt, and 16 pt.
-- X4 Classic, X4 Pro, Sticky, and EEGO A4: Lexend Deca and Bitter are scalable, so you can pick any size from 8 pt to 22 pt in 1 pt steps.
-
-See [SD Card Fonts](./docs/sd-card-fonts.md) for installing additional font families and size ranges.
-
----
-
-### Reader features
-
-Reader Options, Focus Reading, Guide Dots, Force Paragraph Indents, reading stats, and finished-book behavior are documented in [Reader Features](./docs/reader-features.md).
-
-### Custom button actions
-
-CrossInk adds configurable button shortcuts.
-
-See [Controls](./docs/controls.md) for the full action list and defaults.
-
----
-
-## Tips for the best reading experience
-
-CrossInk runs on a small, low-power chip with limited memory (especially on the Xteink X3 and X4), so very large folders or complex EPUBs can be slower than they would be on a phone, tablet, or computer.
-
-- Keep folders under about 200 files. For the smoothest browsing, aim for 50-100 files per folder.
-- Having 1000+ books on the SD card is fine if they are split into smaller folders, such as by author, series, genre, or read/unread status.
-- Avoid putting every book in the SD card root. The file browser has to scan and sort the current folder before it can show it.
-- Text-first EPUBs are the best fit. Large image-heavy EPUBs, scanned books, comics, and omnibus files with thousands of sections may load slowly or fail under memory pressure.
-- As a rough target, EPUBs under 20 MB tend to work the best. Files over 50 MB may still work, but they are more likely to be slow or memory-sensitive, especially if they contain many large images.
-- If an EPUB is unusually slow, try [optimizing](./docs/webserver.md#epub-optimization) it with the built-in web optimizer (via File Transfer) before copying it to the SD card: remove unused high-resolution images, split very large omnibus files, and avoid embedding multiple full font families when possible.
-- Use a reliable SD card and leave some free space. CrossInk stores settings, reading progress, cache files, stats, and generated book data on the card.
-
----
-
-## Installation
-
-The fastest way to install CrossInk is with Inky, CrossInk's web companion app: https://inky.crossink.dev/#flash-tools. Connect your reader to your computer with a USB cable and follow the steps on the page.
-
-You can also download a `firmware-*.bin` file from the [releases page](https://github.com/uxjulia/CrossInk/releases) and flash it with the web installer or the command line.
-
-See [Installation](./docs/installation.md) for step-by-step flashing and revert instructions.
-
----
-
-## Guides & Documentation
-
-Visit [https://www.crossink.dev](https://www.crossink.dev) for user guides.
-Start with the [User Guide](./docs/user-guide.md), or see [Plugins](./docs/sd-plugins.md)
-for installing and using extensions. Plugin authors can use the separate
-[Plugin Development Guide](./docs/development/plugin-development.md).
-
----
-
-## Development quick start
-
-CrossInk uses PlatformIO for building and flashing firmware. See [Getting Started](./docs/development/getting-started.md) for prerequisites, clone setup, and validation commands.
-
-### Nix/NixOS
-
-Nix/NixOS users can enter the development shell with either `nix develop` (flakes) or `nix-shell`:
-
-```bash
-nix develop -f nix
-# or
-nix-shell nix
-```
-
-To flash a connected device, enable PlatformIO's udev rules in your NixOS configuration:
-
-```nix
-services.udev.packages = with pkgs; [ platformio-core.udev ];
-```
-
-After rebuilding the system configuration, reconnect the device or reload udev rules.
-
-### Build / flash / monitor
-
-Connect your device to your computer via a USB cable. Before the first build, initialize the repository's submodules (including `freeink-sdk`):
+To build the testing branch with Git and Python in a fresh virtual environment, run these commands from a short local path. Linux is the environment used for [the branch checks](https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion/actions/workflows/fork-check.yml).
 
 ```sh
-git submodule update --init --recursive
+git clone --recurse-submodules --branch update/crossink-2 https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion.git
+cd CrossInk-Carousel-Bookfusion
+python -m pip install pioarduino==6.1.19
+pio run -e default
 ```
 
-Then flash the firmware using the correct environment for the device. The `default` environment is for the X3/X4 devices. The ESP32-S3 readers have their own named environments. EEGO A4 uses `eego_a4` (production) and `eego_a4-debug` (debug); see the [EEGO A4 build and hardware guide](docs/development/eego-a4-hardware.md).
+The X4 build produces `.pio/build/default/firmware-x3-x4.bin`. On a reader with SD updates, copy that file to the card and select **Settings → System → SD Card Firmware Update**. Keep the reader powered on until it finishes. See the [installation guide](docs/installation.md#sd-card-firmware-update) for details. Keep a known working image available for rollback.
 
-```sh
-pio run -e default --target upload
-```
+## Project and credits
 
-If PlatformIO reports `PackageException: Can not create a symbolic link for freeink-sdk/libs/hardware/BatteryMonitor, not a directory`, the `freeink-sdk` submodule is not initialized. Run the submodule command above and retry.
-
-See [Testing and Debugging](./docs/development/testing-debugging.md) for serial logging, simulator checks, static analysis, and bug-report guidance.
-
----
-
-## Notice on Contributions
-
-This repository does not accept pull requests. Feature requests may be opened in [discussions](https://github.com/uxjulia/CrossInk/discussions), but major features requiring ongoing support should be directed upstream to [CrossPoint](https://github.com/crosspoint-reader/crosspoint-reader).
-
----
-
-If you'd like to show some love and support ongoing development, please consider supporting me on Ko-fi.
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Q5Q01M6S7)
+This fork builds on [CrossInk](https://github.com/uxjulia/CrossInk), [CrossInk Carousel](https://github.com/chintanvajariya/CrossInk-Carousel), and [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader). CrossPoint Flow inspired the cover layout. See the [CrossInk user guide](docs/user-guide.md), [data and cache notes](docs/data-cache.md), and [license](LICENSE).

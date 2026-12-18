@@ -1,4 +1,3 @@
-#include "activities/settings/BookFusionBrowserActivity.h"
 #include "CrossPointWebServerActivity.h"
 
 #include <DNSServer.h>
@@ -21,6 +20,7 @@
 #include "activities/ActivityManager.h"
 #include "activities/network/CalibreConnectActivity.h"
 #include "activities/network/StatsUploadActivity.h"
+#include "activities/settings/BookFusionBrowserActivity.h"
 #include "components/CompactHeader.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"

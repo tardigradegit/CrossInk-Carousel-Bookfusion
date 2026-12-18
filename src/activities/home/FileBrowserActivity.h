@@ -53,9 +53,7 @@ class FileBrowserActivity final : public Activity {
   bool showFileSelection = true;
 
   bool booksGrid = false;
-  bool inBooksFolder() const {
-    return mode == Mode::Books && (basepath == "/books" || basepath == "/Books");
-  }
+  bool inBooksFolder() const { return mode == Mode::Books && (basepath == "/books" || basepath == "/Books"); }
   void drawBooksGrid(int top);
   bool lockLongPressBack = false;
   bool longPressBackHandled = false;

@@ -1,4 +1,3 @@
-#include "BookFusionTokenStore.h"
 #include <Arduino.h>
 #include <BoardConfig.h>
 #include <CrossInkHalFrontlight.h>
@@ -27,6 +26,7 @@
 
 #include <cstdlib>
 
+#include "BookFusionTokenStore.h"
 #include "sync/ProgressBookIterator.h"
 #include "util/PluginEvents.h"
 #if !defined(SIMULATOR) && !FREEINK_MCU_C3

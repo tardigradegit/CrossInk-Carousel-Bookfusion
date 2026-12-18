@@ -1073,9 +1073,15 @@ bool CrossPointSettings::loadFromFile() {
         // The carousel size key distinguishes it from ordinary CrossPoint exports.
         if (migrateToCurrentPath && !doc["flowCarouselSize"].isNull()) {
           switch (doc["uiTheme"] | -1) {
-            case 3: doc["uiTheme"] = static_cast<int>(LYRA_FLOW); break;
-            case 4: doc["uiTheme"] = static_cast<int>(ROUNDEDRAFF); break;
-            case 6: doc["uiTheme"] = static_cast<int>(LYRA_CAROUSEL); break;
+            case 3:
+              doc["uiTheme"] = static_cast<int>(LYRA_FLOW);
+              break;
+            case 4:
+              doc["uiTheme"] = static_cast<int>(ROUNDEDRAFF);
+              break;
+            case 6:
+              doc["uiTheme"] = static_cast<int>(LYRA_CAROUSEL);
+              break;
           }
         }
         result = fromJson(doc.as<JsonVariantConst>(), migrateToCurrentPath);

@@ -1,4 +1,3 @@
-#include "BookFusionSettingsActivity.h"
 #include "SettingsActivity.h"
 
 #include <BoardConfig.h>
@@ -19,6 +18,7 @@
 #include "AppCapabilities.h"
 #include "AppVersion.h"
 #include "BackupStatsActivity.h"
+#include "BookFusionSettingsActivity.h"
 #include "ButtonRemapActivity.h"
 #include "ClearCacheActivity.h"
 #include "ClockOffsetActivity.h"

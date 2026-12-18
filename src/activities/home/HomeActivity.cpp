@@ -1,4 +1,3 @@
-#include "../reader/FlowStatsActivity.h"
 #include "HomeActivity.h"
 
 #include <Bitmap.h>
@@ -26,6 +25,7 @@
 #include "../reader/BookStatsActivity.h"
 #include "../reader/BookStatsTracking.h"
 #include "../reader/EpubReaderUtils.h"
+#include "../reader/FlowStatsActivity.h"
 #include "BookmarkStore.h"
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
@@ -824,8 +824,8 @@ void HomeActivity::onEnter() {
       coverGridUi ? CoverGridHomeUi::MAX_BOOKS
                   : std::min(kMaxCachedBooks, std::max(metrics.homeRecentBooksCount, HOME_BOOK_SWAP_RECENT_COUNT));
   RECENT_BOOKS.ensureLoaded();
-  const bool compactFlow = SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW &&
-                           SETTINGS.flowCarouselSize == CrossPointSettings::CAROUSEL_3;
+  const bool compactFlow =
+      SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW && SETTINGS.flowCarouselSize == CrossPointSettings::CAROUSEL_3;
   loadRecentBooks(compactFlow ? 3 : recentBooksToLoad);
   gridHasContinueReading = !recentBooks.empty();
 
@@ -2342,7 +2342,8 @@ void HomeActivity::onReadingStatsOpen() {
   const std::string syncBookPath = showBookStats ? recentBooks[highlightedBookIdx].path : std::string{};
   if (SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW && showBookStats) {
     startActivityForResult(std::make_unique<FlowStatsActivity>(renderer, mappedInput, syncBookPath, bookTitle,
-                           recentBooks[highlightedBookIdx].coverBmpPath, displayBookStats, globalStats, true),
+                                                               recentBooks[highlightedBookIdx].coverBmpPath,
+                                                               displayBookStats, globalStats, true),
                            [this](const ActivityResult&) {
                              mappedInput.suppressNextConfirmRelease();
                              requestUpdate();

@@ -1,4 +1,3 @@
-#include "Epub.h"
 #include "FlowStatsActivity.h"
 
 #include <Bitmap.h>
@@ -14,6 +13,7 @@
 #include <functional>
 #include <string>
 
+#include "Epub.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "activities/home/RecentBookProgress.h"

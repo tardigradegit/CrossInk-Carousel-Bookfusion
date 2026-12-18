@@ -1,5 +1,3 @@
-#include "BookFusionBookIdStore.h"
-#include "BookFusionTokenStore.h"
 #include "EpubReaderDrawerActivity.h"
 
 #include <Epub/Page.h>
@@ -21,6 +19,8 @@
 #include <cstring>
 #include <iterator>
 
+#include "BookFusionBookIdStore.h"
+#include "BookFusionTokenStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "DeviceCapabilities.h"

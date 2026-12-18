@@ -1,6 +1,3 @@
-#include "BookFusionSyncActivity.h"
-#include "BookFusionTokenStore.h"
-#include "BookFusionBookIdStore.h"
 #include "EpubReaderActivity.h"
 
 #include <Arduino.h>
@@ -17,6 +14,10 @@
 #include <HalDisplay.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+
+#include "BookFusionBookIdStore.h"
+#include "BookFusionSyncActivity.h"
+#include "BookFusionTokenStore.h"
 #if CROSSINK_SCALABLE_FONTS
 #include <HalScalableFont.h>
 #endif
@@ -2954,8 +2955,8 @@ void EpubReaderActivity::openReaderMenu() {
       }
       const auto action = static_cast<EpubReaderMenuAction>(menu->action);
       const bool returnToReaderMenu = menu->reopenDrawer;
-      if (action == EpubReaderMenuAction::BOOKFUSION_SYNC || action == EpubReaderMenuAction::SYNC || action == EpubReaderMenuAction::NEARBY_POSITION_SYNC ||
-          action == EpubReaderMenuAction::SEND_NEARBY_BOOK) {
+      if (action == EpubReaderMenuAction::BOOKFUSION_SYNC || action == EpubReaderMenuAction::SYNC ||
+          action == EpubReaderMenuAction::NEARBY_POSITION_SYNC || action == EpubReaderMenuAction::SEND_NEARBY_BOOK) {
         PendingOverlayResume resume;
         resume.origin = PendingOverlayOrigin::Reader;
         resume.overlay = PendingOverlayType::ReaderDrawer;
@@ -4671,19 +4672,20 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
         pauseReadingPaceTimer("bookfusion");
         const int page = section ? section->currentPage : nextPageNumber;
         const int total = section ? section->pageCount : cachedChapterTotalPageCount;
-        startActivityForResult(std::make_unique<BookFusionSyncActivity>(renderer, mappedInput, epub, epub->getPath(),
-                                                                        currentSpineIndex, page, total),
-                               [this](const ActivityResult& result) {
-          resumeReadingPaceTimer("bookfusion_return");
-          const auto* pos = std::get_if<BookFusionPageResult>(&result.data);
-          if (!result.isCancelled && pos && pos->spineIndex >= 0 && pos->spineIndex < epub->getSpineItemsCount()) {
-            RenderLock lock(*this);
-            currentSpineIndex = pos->spineIndex;
-            nextPageNumber = pos->page;
-            section.reset();
-          }
-          requestUpdate();
-        });
+        startActivityForResult(
+            std::make_unique<BookFusionSyncActivity>(renderer, mappedInput, epub, epub->getPath(), currentSpineIndex,
+                                                     page, total),
+            [this](const ActivityResult& result) {
+              resumeReadingPaceTimer("bookfusion_return");
+              const auto* pos = std::get_if<BookFusionPageResult>(&result.data);
+              if (!result.isCancelled && pos && pos->spineIndex >= 0 && pos->spineIndex < epub->getSpineItemsCount()) {
+                RenderLock lock(*this);
+                currentSpineIndex = pos->spineIndex;
+                nextPageNumber = pos->page;
+                section.reset();
+              }
+              requestUpdate();
+            });
       }
       break;
     }

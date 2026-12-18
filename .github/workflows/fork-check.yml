@@ -12,12 +12,21 @@ jobs:
         with:
           submodules: true
       - run: cmake -S test -B build
-      - run: cmake --build build -j 4 --target ReaderDrawerModelTest ProgressSyncTest PreparedProgressTest ClippingSyncTest
+      - run: |
+          cmake --build build -j 4 --target ReaderDrawerModelTest ProgressSyncTest PreparedProgressTest ClippingSyncTest
+          cmake --build build -j 4 --target SyncFilesTest SyncIdsTest SyncParkedTest SyncPendingTest ProgressSlotsTest
       - run: |
           build/reader_drawer_model/ReaderDrawerModelTest
           build/progress_sync/ProgressSyncTest
           build/progress_sync/PreparedProgressTest
           build/clipping_sync/ClippingSyncTest
+          build/sync_files/SyncFilesTest
+          build/sync_ids/SyncIdsTest
+          build/sync_parked/SyncParkedTest
+          build/sync_pending/SyncPendingTest
+          build/progress_slots/ProgressSlotsTest
+          python3 scripts/test_reader_restart_stats.py
+          python3 scripts/test_reader_stats_latency.py
   firmware:
     runs-on: ubuntu-latest
     steps:
@@ -38,6 +47,11 @@ jobs:
       - run: pio run -e default -j 4
         env:
           SCONSFLAGS: -k
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrossInk-X4-BookFusion
+          path: .pio/build/default/firmware-x3-x4.bin
+          if-no-files-found: error
       - uses: actions/cache/save@v5
         if: failure()
         with:

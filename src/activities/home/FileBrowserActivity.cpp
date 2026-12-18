@@ -1,4 +1,3 @@
-#include "Bitmap.h"
 #include "FileBrowserActivity.h"
 
 #include <Arduino.h>
@@ -20,6 +19,7 @@
 #include <cstring>
 #include <limits>
 
+#include "Bitmap.h"
 #include "BookActions.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
@@ -1698,11 +1698,11 @@ void FileBrowserActivity::render(RenderLock&&) {
   if (booksGrid && inBooksFolder() && entryCount() > 0) {
     drawBooksGrid(header.y + header.height);
   } else {
-  for (int pass = 0; pass < 8; ++pass) {
-    renderUiApp(app, uiTarget);
-    if (!listNav.consumeRebuildNeeded()) break;
-  }
-  uiReady = true;
+    for (int pass = 0; pass < 8; ++pass) {
+      renderUiApp(app, uiTarget);
+      if (!listNav.consumeRebuildNeeded()) break;
+    }
+    uiReady = true;
   }
 
   const size_t visibleEntries = entryCount();
