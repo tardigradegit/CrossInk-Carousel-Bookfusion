@@ -55,6 +55,7 @@
 #include "reader/EpubReaderActivity.h"
 #include "reader/GlobalReadingStats.h"
 #include "reader/ReaderActivity.h"
+#include "settings/BookFusionBrowserActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/ReleaseNotesActivity.h"
 #include "settings/SettingsActivity.h"
@@ -1026,8 +1027,20 @@ void ActivityManager::goToUsbDrive() {
 #endif
 }
 
+bool ActivityManager::restartToBookFusion(bool returnToReader) {
+  return silentRestartToNetwork(NetworkBootTarget::FILE_TRANSFER,
+                                fileTransferBootPayload(NetworkMode::BOOKFUSION, returnToReader));
+}
+
 bool ActivityManager::resumeFileTransferFromNetworkBoot(const uint32_t payload) {
   const uint32_t rawMode = payload & FILE_TRANSFER_MODE_MASK;
+  if (rawMode == static_cast<uint32_t>(NetworkMode::BOOKFUSION)) {
+    auto browser = makeUniqueNoThrow<BookFusionBrowserActivity>(renderer, mappedInput, true,
+                                                                (payload & FILE_TRANSFER_RETURN_TO_READER) != 0);
+    if (!browser) return false;
+    replaceActivity(std::move(browser));
+    return true;
+  }
   if (rawMode > static_cast<uint32_t>(NetworkMode::CREATE_HOTSPOT)) {
     LOG_ERR("ACT", "Invalid file transfer network boot mode: %lu", static_cast<unsigned long>(rawMode));
     return false;

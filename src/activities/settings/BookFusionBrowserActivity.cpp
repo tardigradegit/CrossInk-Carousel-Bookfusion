@@ -4,6 +4,7 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <TrustedTime.h>
 #include <WiFi.h>
 
 #include <algorithm>
@@ -15,6 +16,8 @@
 #include "BookFusionBookIdStore.h"
 #include "BookFusionTokenStore.h"
 #include "MappedInputManager.h"
+#include "SilentRestart.h"
+#include "activities/ActivityManager.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -22,7 +25,7 @@
 #include "util/StringUtils.h"
 
 namespace {
-constexpr int PAGE_ITEMS = 21;  // 20 books + optional "Next page" sentinel
+constexpr int PAGE_ITEMS = BookFusionSearchResult::MAX_BOOKS + 1;
 }  // namespace
 
 void BookFusionBrowserActivity::onEnter() {
@@ -57,8 +60,13 @@ void BookFusionBrowserActivity::onWifiSelectionComplete(bool success) {
     requestUpdate();
     return;
   }
-  currentPage = 1;
-  loadPage(1);
+  // Defer TLS until the Wi-Fi selection screen and callback have unwound.
+  {
+    RenderLock lock(*this);
+    state = LOADING;
+    currentPage = 1;
+  }
+  requestUpdate();
 }
 
 void BookFusionBrowserActivity::loadPage(int page) {
@@ -69,7 +77,18 @@ void BookFusionBrowserActivity::loadPage(int page) {
   }
   requestUpdate(true);
 
-  const auto err = BookFusionSyncClient::searchBooks(page, searchResult);
+  // The X4 can lose its clock on power-off. Give SNTP time to set it
+  // before the first verified HTTPS request. Never bypass verification.
+  if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
+  auto err = BookFusionSyncClient::searchBooks(page, searchResult);
+  if (err == BookFusionSyncClient::CERT_FAILED && trustedtime::syncNow(5000)) {
+    err = BookFusionSyncClient::searchBooks(page, searchResult);
+  } else if (err == BookFusionSyncClient::CONNECT_FAILED || err == BookFusionSyncClient::TLS_FAILED ||
+             err == BookFusionSyncClient::RESPONSE_FAILED) {
+    // Search is read-only. Retry once after releasing the previous TLS session.
+    delay(500);
+    err = BookFusionSyncClient::searchBooks(page, searchResult);
+  }
 
   if (page > 1 && err == BookFusionSyncClient::NOT_FOUND) {
     {
@@ -84,6 +103,7 @@ void BookFusionBrowserActivity::loadPage(int page) {
     {
       RenderLock lock(*this);
       state = ERROR;
+      retryLibrary = err != BookFusionSyncClient::AUTH_FAILED && err != BookFusionSyncClient::NO_TOKEN;
       strlcpy(errorMsg, BookFusionSyncClient::errorString(err), sizeof(errorMsg));
     }
     requestUpdate();
@@ -194,14 +214,41 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
   requestUpdate(true);
 }
 
+void BookFusionBrowserActivity::leave() {
+  if (!networkBoot) {
+    finish();
+    return;
+  }
+  if (returnToReader)
+    silentRestartToReader();
+  else
+    silentRestart();
+}
+
 void BookFusionBrowserActivity::loop() {
-  if (state == WIFI_SELECTION || state == LOADING || state == DOWNLOADING) {
+  if (state == LOADING) {
+    loadPage(currentPage);
+    return;
+  }
+  if (state == WIFI_SELECTION || state == DOWNLOADING) {
     return;
   }
 
   if (state == ERROR) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      finish();
+      leave();
+    } else if (retryLibrary && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      if (!networkBoot && activityManager.restartToBookFusion(returnToReader)) return;
+      {
+        RenderLock lock(*this);
+        retryLibrary = false;
+        state = WIFI_SELECTION;
+      }
+      if (WiFi.status() == WL_CONNECTED)
+        loadPage(currentPage);
+      else
+        startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
+                               [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
     }
     return;
   }
@@ -225,7 +272,7 @@ void BookFusionBrowserActivity::loop() {
       if (currentPage > 1) {
         loadPage(currentPage - 1);
       } else {
-        finish();
+        leave();
       }
       return;
     }
@@ -280,7 +327,7 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
 
   if (state == ERROR) {
     renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, errorMsg, true, EpdFontFamily::BOLD);
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), retryLibrary ? tr(STR_RETRY) : "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer();
     return;

@@ -165,6 +165,7 @@ class ActivityManager {
   void goToJoinNetworkFileTransfer(const std::string& returnBookPath = {});
   void goToHotspotFileTransfer(const std::string& returnBookPath = {});
   void goToUsbDrive();
+  bool restartToBookFusion(bool returnToReader);
   bool resumeFileTransferFromNetworkBoot(uint32_t payload);
   void goToNearbyStatsSync();
   bool goToNearbyBookSend(std::string path, bool returnToReader);

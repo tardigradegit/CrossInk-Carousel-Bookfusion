@@ -50,3 +50,35 @@ TEST(BookFusion, PairingNeverSendsSavedToken) {
   EXPECT_TRUE(fake.auth.empty());
   EXPECT_STREQ(result.userCode, "b");
 }
+
+TEST(BookFusion, LibraryDistinguishesHandshakeWriteAndReplyFailures) {
+  BF_TOKEN_STORE.setToken("test");
+  BookFusionSearchResult result;
+  fake.openResult = -1;
+  EXPECT_EQ(Client::searchBooks(1, result), Client::CONNECT_FAILED);
+  fake.tls = -2;
+  EXPECT_EQ(Client::searchBooks(1, result), Client::TLS_FAILED);
+  fake.flags = 1;
+  EXPECT_EQ(Client::searchBooks(1, result), Client::CERT_FAILED);
+  fake = {};
+  fake.failWrite = true;
+  EXPECT_EQ(Client::searchBooks(1, result), Client::SEND_FAILED);
+  fake.failWrite = false;
+  fake.headerResult = -1;
+  EXPECT_EQ(Client::searchBooks(1, result), Client::RESPONSE_FAILED);
+  fake = {};
+  fake.status = 401;
+  EXPECT_EQ(Client::searchBooks(1, result), Client::AUTH_FAILED);
+  fake = {};
+}
+
+TEST(BookFusion, LibraryHasRoomForBearerHeaderAndChecksCertificates) {
+  BF_TOKEN_STORE.setToken(std::string(511, 'x'));
+  BookFusionSearchResult result;
+  fake.body = R"([{"id":7}])";
+  EXPECT_EQ(Client::searchBooks(1, result), Client::OK);
+  EXPECT_TRUE(fake.verified);
+  EXPECT_GT(fake.txSize, static_cast<int>(fake.auth.size() + 128));
+  EXPECT_EQ(result.books[0].id, 7u);
+  BF_TOKEN_STORE.setToken("test");
+}

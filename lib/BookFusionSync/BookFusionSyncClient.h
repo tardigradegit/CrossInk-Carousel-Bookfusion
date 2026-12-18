@@ -67,14 +67,20 @@ class BookFusionSyncClient {
     OK = 0,
     NO_TOKEN,       // BF_TOKEN_STORE has no token
     NETWORK_ERROR,  // HTTP/TLS failure
-    AUTH_FAILED,    // 401 Unauthorized
-    SERVER_ERROR,   // 5xx or unexpected code
-    JSON_ERROR,     // Failed to parse response
-    NOT_FOUND,      // 404 — no progress exists yet
-    PENDING,        // authorization_pending — keep polling
-    SLOW_DOWN,      // slow_down — increase poll interval
-    EXPIRED,        // expired_token
-    DENIED,         // access_denied by user
+    START_FAILED,
+    CONNECT_FAILED,
+    TLS_FAILED,
+    CERT_FAILED,
+    SEND_FAILED,
+    RESPONSE_FAILED,
+    AUTH_FAILED,   // 401 Unauthorized
+    SERVER_ERROR,  // 5xx or unexpected code
+    JSON_ERROR,    // Failed to parse response
+    NOT_FOUND,     // 404 — no progress exists yet
+    PENDING,       // authorization_pending — keep polling
+    SLOW_DOWN,     // slow_down — increase poll interval
+    EXPIRED,       // expired_token
+    DENIED,        // access_denied by user
   };
 
   // --- Device Code Auth (unauthenticated) ---

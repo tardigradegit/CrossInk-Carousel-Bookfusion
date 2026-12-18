@@ -22,6 +22,7 @@ class Response {
   int length = 0;
 
  public:
+  BookFusionSyncClient::Error failure = BookFusionSyncClient::START_FAILED;
   Response() = default;
   Response(const Response&) = delete;
   Response& operator=(const Response&) = delete;
@@ -33,7 +34,10 @@ class Response {
     esp_http_client_config_t cfg{};
     cfg.url = url;
     cfg.crt_bundle_attach = esp_crt_bundle_attach;
-    cfg.timeout_ms = 15000;
+    // The bearer header may exceed the SDK default once the HTTP method,
+    // hostname and content headers are included. Allow one complete header.
+    cfg.buffer_size_tx = authenticated ? 1024 + BF_TOKEN_STORE.getToken().size() : 1024;
+    cfg.timeout_ms = 30000;
     cfg.method = body ? HTTP_METHOD_POST : HTTP_METHOD_GET;
     cfg.disable_auto_redirect = true;
     client = esp_http_client_init(&cfg);
@@ -48,14 +52,29 @@ class Response {
         return -1;
       serializeJson(*body, payload);
     }
-    if (esp_http_client_open(client, payload.size()) != ESP_OK) return -1;
+    const auto opened = esp_http_client_open(client, payload.size());
+    if (opened != ESP_OK) {
+      int tls = 0, flags = 0;
+      esp_http_client_get_and_clear_last_tls_error(client, &tls, &flags);
+      LOG_ERR("BFS", "Open failed: err=%d tls=%d flags=%d", static_cast<int>(opened), tls, flags);
+      failure = flags ? BookFusionSyncClient::CERT_FAILED
+                : tls ? BookFusionSyncClient::TLS_FAILED
+                      : BookFusionSyncClient::CONNECT_FAILED;
+      return -1;
+    }
+    failure = BookFusionSyncClient::SEND_FAILED;
     size_t sent = 0;
     while (sent < payload.size()) {
       int n = esp_http_client_write(client, payload.data() + sent, payload.size() - sent);
       if (n <= 0) return -1;
       sent += n;
     }
-    if (esp_http_client_fetch_headers(client) < 0) return -1;
+    failure = BookFusionSyncClient::RESPONSE_FAILED;
+    const auto headerResult = esp_http_client_fetch_headers(client);
+    if (headerResult < 0) {
+      LOG_ERR("BFS", "Fetching response headers failed: %lld", static_cast<long long>(headerResult));
+      return -1;
+    }
     return esp_http_client_get_status_code(client);
   }
 
@@ -235,10 +254,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   reqBody["sort"] = "added_at-desc";
   const int httpCode = response.request(url, &reqBody);
   LOG_DBG("BFS", "searchBooks page=%d response: %d", page, httpCode);
-
-  if (httpCode < 0) {
-    return NETWORK_ERROR;
-  }
+  if (httpCode < 0) return response.failure;
   if (httpCode == 401) {
     return AUTH_FAILED;
   }
@@ -362,6 +378,18 @@ const char* BookFusionSyncClient::errorString(Error error) {
       return "Success";
     case NO_TOKEN:
       return "Not logged in to BookFusion";
+    case START_FAILED:
+      return "Cannot start BookFusion request";
+    case CONNECT_FAILED:
+      return "Cannot reach BookFusion";
+    case TLS_FAILED:
+      return "Secure connection failed";
+    case CERT_FAILED:
+      return "Certificate check failed";
+    case SEND_FAILED:
+      return "Library request interrupted";
+    case RESPONSE_FAILED:
+      return "No reply from BookFusion";
     case NETWORK_ERROR:
       return "Network error";
     case AUTH_FAILED:

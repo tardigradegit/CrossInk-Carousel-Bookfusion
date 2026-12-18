@@ -207,7 +207,11 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
     return;
   }
   if (mode == NetworkMode::BOOKFUSION) {
-    activityManager.replaceActivity(std::make_unique<BookFusionBrowserActivity>(renderer, mappedInput));
+    // Open on a clean network heap, as for the other X4 transfer modes.
+    if (!activityManager.restartToBookFusion(!returnBookPath.empty())) {
+      activityManager.replaceActivity(
+          std::make_unique<BookFusionBrowserActivity>(renderer, mappedInput, false, !returnBookPath.empty()));
+    }
     return;
   }
   if (mode == NetworkMode::OPDS_BROWSER) {

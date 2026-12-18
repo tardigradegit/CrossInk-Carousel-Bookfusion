@@ -18,8 +18,11 @@
  */
 class BookFusionBrowserActivity final : public Activity {
  public:
-  explicit BookFusionBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : Activity("BookFusionBrowser", renderer, mappedInput) {}
+  explicit BookFusionBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool networkBoot = false,
+                                     bool returnToReader = false)
+      : Activity("BookFusionBrowser", renderer, mappedInput),
+        networkBoot(networkBoot),
+        returnToReader(returnToReader) {}
 
   void onEnter() override;
   void onExit() override;
@@ -30,6 +33,10 @@ class BookFusionBrowserActivity final : public Activity {
  private:
   enum State { WIFI_SELECTION, LOADING, BROWSING, DOWNLOADING, DOWNLOAD_COMPLETE, ERROR };
 
+  const bool networkBoot;
+  const bool returnToReader;
+  bool retryLibrary = false;
+  void leave();
   State state = WIFI_SELECTION;
   ButtonNavigator buttonNavigator;
 
