@@ -159,7 +159,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
 
     bool drawn = false;
     if (!drawn) {
-      const std::string coverPath = UITheme::getCoverThumbPath(recentBooks[idx].coverBmpPath, centerCoverHeight);
+      const std::string coverPath = UITheme::getCoverThumbPath(recentBooks[idx].coverBmpPath, LyraFlowMetrics::values.homeCoverHeight);
       if (!coverPath.empty()) {
         FsFile file;
         if (Storage.openFileForRead("HOME", coverPath, file)) {
@@ -257,7 +257,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   bool centerParsed = false;
   {
     {
-      const std::string cp = UITheme::getCoverThumbPath(recentBooks[curIdx].coverBmpPath, centerCoverHeight);
+      const std::string cp = UITheme::getCoverThumbPath(recentBooks[curIdx].coverBmpPath, LyraFlowMetrics::values.homeCoverHeight);
       if (!cp.empty() && Storage.openFileForRead("HOME", cp, cf)) {
         centerOpenedFile = true;
         centerBitmap = std::unique_ptr<Bitmap>(new Bitmap(cf));
@@ -292,7 +292,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
     // Placeholder: black lower-2/3 with the cover icon, matches reference fallback.
     renderer.fillRoundedRect(cX, actualY + actualCoverHeight / 3, actualCoverWidth, 2 * actualCoverHeight / 3,
                              bookCornerRadius, false, false, true, true, Color::Black);
-    // renderer.drawIcon(CoverIcon, cX + actualCoverWidth / 2 - 16, actualY + actualCoverHeight / 2 - 16, 32, 32);
+
   }
   renderer.drawRoundedRect(cX, actualY, actualCoverWidth, actualCoverHeight, 2, bookCornerRadius, true);
 

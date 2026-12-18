@@ -84,7 +84,7 @@ struct WordResult {
   std::string word;
 };
 
-struct BookFusionPosition { int spineIndex; int page; };
+struct BookFusionPageResult { int spineIndex; int page; };
 
 struct ProgressSyncResult {
   bool success = false;
@@ -151,7 +151,7 @@ struct ClippingJumpResult {
 using ResultVariant = std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, ChapterResult, PercentResult,
                                    IntervalResult, OptionSelectionResult, PageResult, NetworkModeResult, FootnoteResult,
                                    BookmarkResult, FileBrowserActionResult, FilePathResult, WordResult,
-                                   ReadingStatsResult, BookFusionPosition, ProgressSyncResult, ClippingResult, TtfRenderOptionsResult,
+                                   ReadingStatsResult, BookFusionPageResult, ProgressSyncResult, ClippingResult, TtfRenderOptionsResult,
                                    DictionaryClippingRequest, ClippingJumpResult, FrontlightPanelResult>;
 
 struct ActivityResult {

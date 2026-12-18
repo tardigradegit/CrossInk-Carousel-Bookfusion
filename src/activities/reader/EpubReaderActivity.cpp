@@ -4675,7 +4675,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
                                                                         currentSpineIndex, page, total),
                                [this](const ActivityResult& result) {
           resumeReadingPaceTimer("bookfusion_return");
-          const auto* pos = std::get_if<BookFusionPosition>(&result.data);
+          const auto* pos = std::get_if<BookFusionPageResult>(&result.data);
           if (!result.isCancelled && pos && pos->spineIndex >= 0 && pos->spineIndex < epub->getSpineItemsCount()) {
             RenderLock lock(*this);
             currentSpineIndex = pos->spineIndex;

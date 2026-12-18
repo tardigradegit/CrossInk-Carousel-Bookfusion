@@ -302,7 +302,7 @@ void BookFusionSyncActivity::loop() {
 
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (selectedOption == 0) {
-        setResult(BookFusionPosition{remoteCrossPoint.spineIndex, remoteCrossPoint.pageNumber});
+        setResult(BookFusionPageResult{remoteCrossPoint.spineIndex, remoteCrossPoint.pageNumber});
         finish();
       } else {
         performUpload();

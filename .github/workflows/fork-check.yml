@@ -13,7 +13,11 @@ jobs:
           submodules: true
       - run: cmake -S test -B build
       - run: cmake --build build -j 4 --target ReaderDrawerModelTest ProgressSyncTest PreparedProgressTest ClippingSyncTest
-      - run: ctest --test-dir build --output-on-failure -R 'ReaderDrawerModel|ProgressSync|PreparedProgress|ClippingSync' --no-tests=error
+      - run: |
+          build/reader_drawer_model/ReaderDrawerModelTest
+          build/progress_sync/ProgressSyncTest
+          build/progress_sync/PreparedProgressTest
+          build/clipping_sync/ClippingSyncTest
   firmware:
     runs-on: ubuntu-latest
     steps:
@@ -24,3 +28,5 @@ jobs:
         with:
           cache-scope: default
       - run: pio run -e default -j 4
+        env:
+          SCONSFLAGS: -k
