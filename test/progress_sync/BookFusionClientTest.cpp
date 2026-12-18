@@ -1,6 +1,7 @@
 #include <esp_http_client.h>
 #include <gtest/gtest.h>
 
+#include "../../src/network/HttpRequestBuffer.h"
 #include "BookFusionSyncClient.h"
 #include "BookFusionTokenStore.h"
 
@@ -36,10 +37,17 @@ TEST(BookFusion, PreservesLongSignedUrlsAcrossShortReads) {
   fake.body = "{\"url\":\"" + expected + "\"}";
   ASSERT_EQ(Client::getDownloadUrl(3, url), Client::OK);
   EXPECT_EQ(url, expected);
+  EXPECT_GT(httpGetTxBytes(url.size()), url.size() + 16);
   EXPECT_EQ(fake.auth, "Bearer test");
   EXPECT_TRUE(fake.verified);
   fake.body = R"({"url":"http://example.org"})";
   EXPECT_EQ(Client::getDownloadUrl(3, url), Client::JSON_ERROR);
+}
+
+TEST(BookFusion, BoundsRequestMemoryForRedirects) {
+  EXPECT_EQ(httpGetTxBytes(100), 1024);
+  EXPECT_GT(httpGetTxBytes(8192), 8192);
+  EXPECT_EQ(httpGetTxBytes(8193), 0);
 }
 
 TEST(BookFusion, PairingNeverSendsSavedToken) {

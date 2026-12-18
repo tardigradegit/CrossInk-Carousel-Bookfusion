@@ -34,6 +34,8 @@ See [Reading Stats Sync](docs/reading-stats-sync.md) for bulk sync, server compa
 
 On the X4, opening BookFusion from File Transfer briefly restarts the reader in network mode to free memory for the secure connection. Back on the first page returns to Home or the open book. If the library fails to load from Settings, choose **Retry** to try network mode. A certificate error means the reader could not verify the server. Check that your Wi-Fi allows time synchronization.
 
+**Library opens but a download fails?** Select the book again to request a fresh link. If the reader shows an HTTP code, record it. For an SD card error, check that the card is writable and has room for the whole book alongside any existing copy. The reader replaces the old copy only after the transfer finishes.
+
 **Missing the BookFusion Sync action?** Check that your account is linked and you opened the original download. The device looks up the BookFusion ID by file path. Renaming or moving an EPUB breaks that association. A sideloaded copy still has the usual CrossPoint sync options.
 
 BookFusion API requests use the device certificate bundle. Keep SD card backups private because they contain the saved account token.

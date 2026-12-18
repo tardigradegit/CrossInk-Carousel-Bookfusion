@@ -5,6 +5,8 @@
 #include <Memory.h>
 #include <WiFi.h>
 #include <base64.h>
+
+#include "HttpRequestBuffer.h"
 #if defined(FREEINK_NET_WOLFSSL) || defined(FREEINK_NET_EXTERNAL_TLS)
 #include <SecureHttpClient.h>
 #endif
@@ -93,7 +95,6 @@ struct SessionGuard {
 constexpr size_t PROGRESS_UPDATE_BYTES = 64 * 1024;
 constexpr uint32_t PROGRESS_UPDATE_MS = 250;
 constexpr int HTTP_RX_BUF = 4096;
-constexpr int HTTP_TX_BUF = 1024;
 constexpr int HTTP_TIMEOUT_MS = 60000;
 constexpr int HTTP_READ_POLL_TIMEOUT_MS = 5000;
 constexpr uint32_t DOWNLOAD_IDLE_TIMEOUT_MS = 30000;
@@ -553,7 +554,8 @@ HttpDownloader::DownloadError runGetDefault(const std::string& url, const std::s
     esp_http_client_config_t config = {};
     config.url = currentUrl.c_str();
     config.buffer_size = sink.options->httpReceiveBufferSize ? sink.options->httpReceiveBufferSize : HTTP_RX_BUF;
-    config.buffer_size_tx = HTTP_TX_BUF;
+    config.buffer_size_tx = httpGetTxBytes(currentUrl.size());
+    if (!config.buffer_size_tx) return HttpDownloader::HTTP_ERROR;
     config.timeout_ms = HTTP_TIMEOUT_MS;
     config.crt_bundle_attach = esp_crt_bundle_attach;
     config.keep_alive_enable = false;
@@ -831,7 +833,9 @@ HttpDownloader::DownloadError HttpDownloader::streamUrl(const std::string& url, 
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& url, const std::string& destPath,
                                                              ProgressCallback progress, bool* cancelFlag,
                                                              const std::string& username, const std::string& password,
-                                                             DownloadOptions options) {
+                                                             DownloadOptions options,
+                                                             HttpRequestDiagnostics* diagnostics) {
+  if (diagnostics) *diagnostics = {};
   if (options.finalUrl) options.finalUrl->clear();
   SessionGuard sessionGuard{options.session, options.finalUrl};
   if (options.transport != Transport::WOLFSSL && options.session) options.session->reset();
@@ -870,6 +874,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
 
   Sink sink;
   sink.options = &options;
+  sink.diagnostics = diagnostics;
   sink.headers = options.headers;
   sink.progress = std::move(progress);
   sink.cancelFlag = cancelFlag;

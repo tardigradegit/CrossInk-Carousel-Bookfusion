@@ -177,8 +177,17 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
   LOG_DBG("BFB", "Downloading book_id=%lu -> %s", static_cast<unsigned long>(book.id), filename.c_str());
 
   lastProgressUpdateMs = 0;
-  const auto dlResult =
-      HttpDownloader::downloadToFile(downloadUrl, filename, [this](const size_t downloaded, const size_t total) {
+  HttpDownloader::DownloadOptions options;
+  options.stageAsPart = true;
+  options.checkFreeSpace = true;
+  options.bufferSize = 1024;
+  options.httpReceiveBufferSize = 2048;
+  options.maxAttempts = 3;
+  options.allowUrl = [](std::string_view url, void*) { return url.substr(0, 8) == "https://"; };
+  HttpRequestDiagnostics diagnostics;
+  const auto dlResult = HttpDownloader::downloadToFile(
+      downloadUrl, filename,
+      [this](const size_t downloaded, const size_t total) {
         const unsigned long currentMs = millis();
         downloadProgress = downloaded;
         downloadTotal = total;
@@ -186,13 +195,23 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
           lastProgressUpdateMs = currentMs;
           requestUpdate(true);
         }
-      });
+      },
+      nullptr, "", "", options, &diagnostics);
 
   if (dlResult != HttpDownloader::OK) {
     {
       RenderLock lock(*this);
       state = ERROR;
-      strlcpy(errorMsg, tr(STR_DOWNLOAD_FAILED), sizeof(errorMsg));
+      if (dlResult == HttpDownloader::INSUFFICIENT_SPACE) {
+        strlcpy(errorMsg, "Not enough SD card space", sizeof(errorMsg));
+      } else if (dlResult == HttpDownloader::FILE_ERROR || diagnostics.callbackRejected) {
+        strlcpy(errorMsg, "SD card write failed", sizeof(errorMsg));
+      } else if (diagnostics.status >= 300) {
+        snprintf(errorMsg, sizeof(errorMsg), "Book download HTTP %d", diagnostics.status);
+      } else {
+        strlcpy(errorMsg, diagnostics.status > 0 ? "Book transfer interrupted" : "Book server connection failed",
+                sizeof(errorMsg));
+      }
     }
     requestUpdate();
     return;
