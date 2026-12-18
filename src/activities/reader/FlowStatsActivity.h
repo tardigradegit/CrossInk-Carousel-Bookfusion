@@ -1,61 +1,26 @@
 #pragma once
-#include <string>
 #include <vector>
 
 #include "../Activity.h"
 #include "BookReadingStats.h"
 #include "GlobalReadingStats.h"
+#include "RecentBooksStore.h"
 
-// Reading-stats screen with two-section layout:
-//   Top: cover image (left) + per-book stats (right)
-//   Bottom: all-time aggregate stats (full width)
-// Left/Right buttons cycle through recent books that have stats; on the
-// initial book the caller's `stats` are shown (so the reader's in-memory
-// in-progress session time survives), other books reload from disk.
+// Home supplies the selected book and its current stats. Keep a stable
+// snapshot of the navigation order while the stats view is open.
 class FlowStatsActivity final : public Activity {
-  struct NavEntry {
-    std::string path;
-    std::string title;
-    std::string author;
-    std::string coverBmpPath;
-  };
-
-  // Constructor inputs.
-  std::string initialBookPath;
-  std::string initialBookTitle;
-  std::string initialCoverBmpPath;
-  BookReadingStats initialStats;
-  GlobalReadingStats globalStats;
-  // True when launched via replaceActivity from Home (back lands on home,
-  // so the leftmost button hint should say "Home"). False when launched
-  // via startActivityForResult from the reader (back returns to the open
-  // book, so the hint stays "Back"). Default preserves the reader path.
-  bool backToHome = false;
-
-  // Navigation state populated in onEnter().
-  std::vector<NavEntry> nav;
-  int currentIndex = 0;
-  // True until the user navigates away from the initial book; lets the
-  // reader's live session time survive on first display.
-  bool useInitialStats = true;
-
-  // What the active render is showing.
+  std::vector<RecentBook> nav;
   BookReadingStats currentStats;
-  std::string currentTitle;
-  std::string currentAuthor;
-  std::string currentCoverBmpPath;
-  std::string currentBookPath;
-  // Reading-progress (0..100, or <0 if unknown) for the active book. Loaded
-  // alongside currentStats in loadCurrent() to keep render() cheap.
+  GlobalReadingStats globalStats;
+  int currentIndex = 0;
   float currentProgressPercent = -1.0f;
 
-  void buildNavList();
-  void loadCurrent(int index);
+  void moveBy(int delta);
 
  public:
-  FlowStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& bookPath,
-                    const std::string& title, const std::string& coverBmpPath, const BookReadingStats& stats,
-                    const GlobalReadingStats& globalStats, bool backToHome = false);
+  FlowStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const RecentBook& book,
+                    const BookReadingStats& stats, const GlobalReadingStats& global)
+      : Activity("FlowStats", renderer, mappedInput), nav(1, book), currentStats(stats), globalStats(global) {}
 
   void onEnter() override;
   void loop() override;

@@ -122,7 +122,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
     const int drawY = centerY + (centerCoverHeight / 2) - (hMax / 2);
 
     bool drawn = false;
-    if (!drawn) {
+    {
       const std::string coverPath =
           UITheme::getCoverThumbPath(recentBooks[idx].coverBmpPath, LyraFlowMetrics::values.homeCoverHeight);
       if (!coverPath.empty()) {

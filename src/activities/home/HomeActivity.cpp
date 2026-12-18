@@ -128,21 +128,8 @@ bool hasHeapForCarouselFrameCache() {
          ESP.getMaxAllocHeap() >= CAROUSEL_FRAME_MIN_MAX_ALLOC_AFTER_ALLOC;
 }
 
-std::string getRecentBookCachePath(const RecentBook& book) {
-  if (FsHelpers::hasEpubExtension(book.path)) {
-    return Epub::resolveCachePathForFilePath(book.path, "/.crosspoint");
-  }
-  if (FsHelpers::hasXtcExtension(book.path)) {
-    return "/.crosspoint/xtc_" + std::to_string(std::hash<std::string>{}(book.path));
-  }
-  if (FsHelpers::hasTxtExtension(book.path) || FsHelpers::hasMarkdownExtension(book.path)) {
-    return "/.crosspoint/txt_" + std::to_string(std::hash<std::string>{}(book.path));
-  }
-  return "";
-}
-
 BookReadingStats visibleRecentBookStats(const RecentBook& book, BookReadingStats stats) {
-  const std::string cachePath = getRecentBookCachePath(book);
+  const std::string cachePath = RecentBookProgress::cachePathFor(book);
   if (!BookStatsTracking::isEnabled(cachePath)) {
     BookReadingStats paceOnly;
     paceOnly.setAverageForwardPageMillis(stats.averageForwardPageMillis());
@@ -158,7 +145,7 @@ BookReadingStats loadRecentBookStats(const RecentBook& book) {
     return BookReadingStats{};
   }
 
-  return visibleRecentBookStats(book, BookReadingStats::load(getRecentBookCachePath(book)));
+  return visibleRecentBookStats(book, BookReadingStats::load(RecentBookProgress::cachePathFor(book)));
 }
 
 float loadRecentBookProgress(const RecentBook& book) {
@@ -167,7 +154,7 @@ float loadRecentBookProgress(const RecentBook& book) {
 }
 
 std::string loadEpubHighlightedChapterTitle(const RecentBook& book) {
-  const std::string cachePath = getRecentBookCachePath(book);
+  const std::string cachePath = RecentBookProgress::cachePathFor(book);
   EpubReaderUtils::Progress progress;
   if (!EpubReaderUtils::loadProgressPath(cachePath + "/progress.bin", progress, "HOME")) {
     return {};
@@ -2331,7 +2318,8 @@ void HomeActivity::onReadingStatsOpen() {
   const bool hasBookStats =
       highlightedBookIdx >= 0 && (FsHelpers::hasEpubExtension(recentBooks[highlightedBookIdx].path) ||
                                   FsHelpers::hasXtcExtension(recentBooks[highlightedBookIdx].path));
-  std::string cachePath = hasBookStats ? getRecentBookCachePath(recentBooks[highlightedBookIdx]) : std::string{};
+  std::string cachePath =
+      hasBookStats ? RecentBookProgress::cachePathFor(recentBooks[highlightedBookIdx]) : std::string{};
   const bool showBookStats = !cachePath.empty() && BookStatsTracking::isBookEnabled(cachePath);
   if (!showBookStats) {
     cachePath.clear();
@@ -2341,9 +2329,8 @@ void HomeActivity::onReadingStatsOpen() {
   const float progress = showBookStats ? currentBookProgressPercent : -1.0f;
   const std::string syncBookPath = showBookStats ? recentBooks[highlightedBookIdx].path : std::string{};
   if (SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW && showBookStats) {
-    startActivityForResult(std::make_unique<FlowStatsActivity>(renderer, mappedInput, syncBookPath, bookTitle,
-                                                               recentBooks[highlightedBookIdx].coverBmpPath,
-                                                               displayBookStats, globalStats, true),
+    startActivityForResult(std::make_unique<FlowStatsActivity>(renderer, mappedInput, recentBooks[highlightedBookIdx],
+                                                               displayBookStats, globalStats),
                            [this](const ActivityResult&) {
                              mappedInput.suppressNextConfirmRelease();
                              requestUpdate();

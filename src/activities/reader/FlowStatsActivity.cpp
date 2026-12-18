@@ -1,145 +1,71 @@
 #include "FlowStatsActivity.h"
 
 #include <Bitmap.h>
-#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
-#include <Logging.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <string>
 
-#include "Epub.h"
 #include "MappedInputManager.h"
-#include "RecentBooksStore.h"
 #include "activities/home/RecentBookProgress.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/ProgressRingUtil.h"
 
-namespace {
-
-// Mirror of the cache-path convention used elsewhere in the firmware
-// (HomeActivity, Epub.h:42, Xtc.h:52, Txt.cpp:94). Stats files live at
-// <cachePath>/stats.bin.
-std::string statsCachePathFor(const std::string& bookPath) {
-  const std::size_t h = std::hash<std::string>{}(bookPath);
-  if (FsHelpers::hasEpubExtension(bookPath)) return Epub::resolveCachePathForFilePath(bookPath, "/.crosspoint");
-  if (FsHelpers::hasXtcExtension(bookPath)) return "/.crosspoint/xtc_" + std::to_string(h);
-  return "/.crosspoint/txt_" + std::to_string(h);
-}
-
-}  // namespace
-
-FlowStatsActivity::FlowStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                     const std::string& bookPath, const std::string& title,
-                                     const std::string& coverBmpPath, const BookReadingStats& stats,
-                                     const GlobalReadingStats& globalStats, bool backToHome)
-    : Activity("BookStats", renderer, mappedInput),
-      initialBookPath(bookPath),
-      initialBookTitle(title),
-      initialCoverBmpPath(coverBmpPath),
-      initialStats(stats),
-      globalStats(globalStats),
-      backToHome(backToHome) {}
-
-void FlowStatsActivity::buildNavList() {
-  nav.clear();
-  const auto& books = RECENT_BOOKS.getBooks();
-  bool found = false;
-  for (const auto& b : books) {
-    if (b.path == initialBookPath) {
-      found = true;
-      currentIndex = static_cast<int>(nav.size());
-    } else if (BookReadingStats::load(statsCachePathFor(b.path)).sessionCount == 0) {
-      continue;
-    }
-    nav.push_back({b.path, b.title, b.author, b.coverBmpPath});
-  }
-  if (!found) {
-    // Author isn't passed via the constructor; if the initial book isn't in
-    // RECENT_BOOKS we just leave it blank rather than widening scope.
-    nav.insert(nav.begin(), {initialBookPath, initialBookTitle, std::string{}, initialCoverBmpPath});
-    currentIndex = 0;
-  }
-}
-
-void FlowStatsActivity::loadCurrent(int index) {
-  if (nav.empty()) return;
-  const int n = static_cast<int>(nav.size());
-  while (index < 0) index += n;
-  while (index >= n) index -= n;
-  currentIndex = index;
-
-  const auto& e = nav[currentIndex];
-  currentBookPath = e.path;
-  currentTitle = e.title;
-  currentAuthor = e.author;
-  currentCoverBmpPath = e.coverBmpPath;
-
-  if (useInitialStats && !initialBookPath.empty() && e.path == initialBookPath) {
-    currentStats = initialStats;
-  } else {
-    currentStats = BookReadingStats::load(statsCachePathFor(e.path));
-    useInitialStats = false;
-  }
-
-  // Drive the title-row progress disc. RecentBookProgress::loadPercent reads
-  // the per-format progress.bin off SD, so we only run it on book change.
-  RecentBook ringEntry{e.path, e.title, e.author, e.coverBmpPath};
-  currentProgressPercent = RecentBookProgress::loadPercent(ringEntry);
-}
-
 void FlowStatsActivity::onEnter() {
   Activity::onEnter();
-  buildNavList();
-  loadCurrent(currentIndex);
+  const auto& books = RECENT_BOOKS.getBooks();
+  nav.reserve(books.size() + 1);
+  // Collect eligible books in recency order, keeping the supplied selection.
+  for (const auto& book : books) {
+    if (book.path == nav.front().path) {
+      currentIndex = static_cast<int>(nav.size()) - 1;
+    } else {
+      const auto path = RecentBookProgress::cachePathFor(book);
+      if (!path.empty() && BookReadingStats::load(path).sessionCount > 0) nav.push_back(book);
+    }
+  }
+  std::rotate(nav.begin(), nav.begin() + 1, nav.begin() + currentIndex + 1);
+  currentProgressPercent = RecentBookProgress::loadPercent(nav[currentIndex]);
+  requestUpdate();
+}
+
+void FlowStatsActivity::moveBy(int delta) {
+  const int count = static_cast<int>(nav.size());
+  if (count < 2) return;
+  const int next = (currentIndex + delta + count) % count;
+  const auto stats = BookReadingStats::load(RecentBookProgress::cachePathFor(nav[next]));
+  const float progress = RecentBookProgress::loadPercent(nav[next]);
+  {
+    RenderLock lock(*this);
+    currentIndex = next;
+    currentStats = stats;
+    currentProgressPercent = progress;
+  }
   requestUpdate();
 }
 
 void FlowStatsActivity::loop() {
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+  using Button = MappedInputManager::Button;
+  if (mappedInput.wasReleased(Button::Back)) {
     finish();
-    return;
-  }
-  // Confirm opens the book currently in view. onSelectBook → goToReader →
-  // replaceActivity clears the whole stack (including the parent that
-  // opened us via startActivityForResult). The reader exits to a fresh
-  // HomeActivity, and because opening a book bumps it to RECENT_BOOKS[0],
-  // the next time the user opens Reading Stats from Home it'll show the
-  // just-opened book first — same "current book" behavior the carousel
-  // already gives.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    if (!currentBookPath.empty() && Storage.exists(currentBookPath.c_str())) {
-      LOG_DBG("BSA", "Opening book from stats: %s", currentBookPath.c_str());
-      onSelectBook(currentBookPath);
-      return;
-    }
-  }
-  // Right + Down → next book; Left + Up → previous book. Side buttons
-  // mirror the bottom rocker so either pair cycles books.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Right) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Down)) {
-    if (nav.size() > 1) {
-      loadCurrent(currentIndex + 1);
-      requestUpdate();
-    }
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Left) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Up)) {
-    if (nav.size() > 1) {
-      loadCurrent(currentIndex - 1);
-      requestUpdate();
-    }
+  } else if (mappedInput.wasReleased(Button::Confirm)) {
+    const auto& path = nav[currentIndex].path;
+    if (!path.empty() && Storage.exists(path.c_str())) onSelectBook(path);
+  } else if (mappedInput.wasReleased(Button::Right) || mappedInput.wasReleased(Button::Down)) {
+    moveBy(1);
+  } else if (mappedInput.wasReleased(Button::Left) || mappedInput.wasReleased(Button::Up)) {
+    moveBy(-1);
   }
 }
 
 void FlowStatsActivity::render(RenderLock&&) {
   renderer.clearScreen();
+  const auto& book = nav[currentIndex];
 
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int screenWidth = renderer.getScreenWidth();
@@ -148,7 +74,7 @@ void FlowStatsActivity::render(RenderLock&&) {
   // Print-style: typography only. No boxes, outlines, dividers.
   constexpr int margin = 16;
   const int contentX = margin;
-  const int contentRight = screenWidth - margin;
+
   const int contentW = screenWidth - 2 * margin;
 
   // ─── Header (selected book title + battery; replaces the static "Reading
@@ -183,10 +109,10 @@ void FlowStatsActivity::render(RenderLock&&) {
     const int budget = (screenWidth - 2 * metrics.contentSidePadding) - (2 * discRadius + kDiscGap);
     constexpr int gap = 12;  // separation between title and author
 
-    const char* headerTitle = currentTitle.empty() ? tr(STR_READING_STATS) : currentTitle.c_str();
-    const bool hasAuthor = !currentAuthor.empty();
+    const char* headerTitle = book.title.empty() ? tr(STR_READING_STATS) : book.title.c_str();
+    const bool hasAuthor = !book.author.empty();
     const int authorRawW =
-        hasAuthor ? renderer.getTextWidth(UI_12_FONT_ID, currentAuthor.c_str(), EpdFontFamily::REGULAR) : 0;
+        hasAuthor ? renderer.getTextWidth(UI_12_FONT_ID, book.author.c_str(), EpdFontFamily::REGULAR) : 0;
     const int authorReserved = hasAuthor ? (gap + authorRawW) : 0;
     // Reserve at least 1/3 of the budget for the title so a very long author
     // name can't squeeze the title down to 0 px (in which case the author
@@ -204,7 +130,7 @@ void FlowStatsActivity::render(RenderLock&&) {
       const int authorMaxW = std::max(0, budget - truncTitleW - gap);
       if (authorMaxW > 20) {
         const std::string truncAuthor =
-            renderer.truncatedText(UI_12_FONT_ID, currentAuthor.c_str(), authorMaxW, EpdFontFamily::REGULAR);
+            renderer.truncatedText(UI_12_FONT_ID, book.author.c_str(), authorMaxW, EpdFontFamily::REGULAR);
         renderer.drawText(UI_12_FONT_ID, titleX + truncTitleW + gap, titleY, truncAuthor.c_str(), true);
       }
     }
@@ -229,8 +155,8 @@ void FlowStatsActivity::render(RenderLock&&) {
   // Tighter gap (was 14) so the per-book stat grid hugs the cover.
   constexpr int kCoverGapBottom = 8;
 
-  if (!currentCoverBmpPath.empty()) {
-    const std::string thumbPath = UITheme::getCoverThumbPath(currentCoverBmpPath, metrics.homeCoverHeight);
+  if (!book.coverBmpPath.empty()) {
+    const std::string thumbPath = UITheme::getCoverThumbPath(book.coverBmpPath, metrics.homeCoverHeight);
     if (Storage.exists(thumbPath.c_str())) {
       FsFile file;
       if (Storage.openFileForRead("STATS", thumbPath, file)) {
@@ -490,7 +416,7 @@ void FlowStatsActivity::render(RenderLock&&) {
   // ─── Button hints ────────────────────────────────────────────────────────
   const char* prevLbl = nav.size() > 1 ? tr(STR_DIR_PREV) : "";
   const char* nextLbl = nav.size() > 1 ? tr(STR_DIR_NEXT) : "";
-  const auto labels = mappedInput.mapLabels(backToHome ? tr(STR_HOME) : tr(STR_BACK), tr(STR_OPEN), prevLbl, nextLbl);
+  const auto labels = mappedInput.mapLabels(tr(STR_HOME), tr(STR_OPEN), prevLbl, nextLbl);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
   renderer.displayBuffer();

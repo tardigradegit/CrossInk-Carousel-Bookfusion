@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 
 #include "RecentBooksStore.h"
@@ -234,6 +235,19 @@ float loadTxtProgressPercent(const RecentBook& book) {
   return clampProgressPercent((static_cast<float>(currentPage + 1) / static_cast<float>(totalPages)) * 100.0f);
 }
 }  // namespace
+
+std::string RecentBookProgress::cachePathFor(const RecentBook& book) {
+  if (FsHelpers::hasEpubExtension(book.path)) {
+    return Epub::resolveCachePathForFilePath(book.path, "/.crosspoint");
+  }
+  if (FsHelpers::hasXtcExtension(book.path)) {
+    return "/.crosspoint/xtc_" + std::to_string(std::hash<std::string>{}(book.path));
+  }
+  if (FsHelpers::hasTxtExtension(book.path) || FsHelpers::hasMarkdownExtension(book.path)) {
+    return "/.crosspoint/txt_" + std::to_string(std::hash<std::string>{}(book.path));
+  }
+  return "";
+}
 
 float RecentBookProgress::loadPercent(const RecentBook& book) {
   if (FsHelpers::hasEpubExtension(book.path)) {
