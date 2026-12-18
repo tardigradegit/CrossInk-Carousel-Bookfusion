@@ -3,11 +3,15 @@
 #include <ESPmDNS.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
 
 #include "MappedInputManager.h"
+#include "SdCardFontSystem.h"
+#include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
+#include "components/CompactHeader.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -17,15 +21,14 @@ constexpr const char* HOSTNAME = "crosspoint";
 
 void CalibreConnectActivity::onEnter() {
   Activity::onEnter();
+  sdFontSystem.releaseLoadedFont(renderer);
 
   requestUpdate();
   state = CalibreConnectState::WIFI_SELECTION;
   connectedIP.clear();
   connectedSSID.clear();
   lastHandleClientTime = 0;
-  lastProgressReceived = 0;
-  lastProgressTotal = 0;
-  currentUploadName.clear();
+  progress = {};
   lastCompleteName.clear();
   lastCompleteAt = 0;
   lastProcessedCompleteAt = 0;
@@ -35,6 +38,7 @@ void CalibreConnectActivity::onEnter() {
     startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                            [this](const ActivityResult& result) {
                              if (!result.isCancelled) {
+                               RenderLock lock;
                                const auto& wifi = std::get<WifiResult>(result.data);
                                connectedIP = wifi.ip;
                                connectedSSID = wifi.ssid;
@@ -49,16 +53,20 @@ void CalibreConnectActivity::onEnter() {
 }
 
 void CalibreConnectActivity::onExit() {
+  library::invalidateLibraryIndex();
   Activity::onExit();
 
-  stopWebServer();
   MDNS.end();
 
-  delay(50);
-  WiFi.disconnect(false);
-  delay(30);
-  WiFi.mode(WIFI_OFF);
-  delay(30);
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    WiFi.disconnect(false);
+    delay(30);
+    if (returnToReader) {
+      silentRestartToReader();
+    } else {
+      silentRestart();
+    }
+  }
 }
 
 void CalibreConnectActivity::onWifiSelectionComplete(const bool connected) {
@@ -71,9 +79,13 @@ void CalibreConnectActivity::onWifiSelectionComplete(const bool connected) {
 }
 
 void CalibreConnectActivity::startWebServer() {
-  state = CalibreConnectState::SERVER_STARTING;
-  requestUpdate();
+  {
+    RenderLock lock;
+    state = CalibreConnectState::SERVER_STARTING;
+    requestUpdate();
+  }
 
+  MDNS.end();
   if (MDNS.begin(HOSTNAME)) {
     // mDNS is optional for the Calibre plugin but still helpful for users.
     LOG_DBG("CAL", "mDNS started: http://%s.local/", HOSTNAME);
@@ -82,6 +94,7 @@ void CalibreConnectActivity::startWebServer() {
   webServer.reset(new CrossPointWebServer());
   webServer->begin();
 
+  RenderLock lock;
   if (webServer->isRunning()) {
     state = CalibreConnectState::SERVER_RUNNING;
     requestUpdate();
@@ -127,21 +140,8 @@ void CalibreConnectActivity::loop() {
     lastHandleClientTime = millis();
 
     const auto status = webServer->getWsUploadStatus();
-    bool changed = false;
-    if (status.inProgress) {
-      if (status.received != lastProgressReceived || status.total != lastProgressTotal ||
-          status.filename != currentUploadName) {
-        lastProgressReceived = status.received;
-        lastProgressTotal = status.total;
-        currentUploadName = status.filename;
-        changed = true;
-      }
-    } else if (lastProgressReceived != 0 || lastProgressTotal != 0) {
-      lastProgressReceived = 0;
-      lastProgressTotal = 0;
-      currentUploadName.clear();
-      changed = true;
-    }
+    RenderLock lock;  // Publish upload strings and their counters together with respect to render().
+    bool changed = progress.update(status.inProgress, status.filename, status.received, status.total, millis());
     // Only update lastCompleteAt if the server has a NEW value (not one we already processed)
     // This prevents restoring an old value after the 6s timeout clears it
     if (status.lastCompleteAt != 0 && status.lastCompleteAt != lastProcessedCompleteAt) {
@@ -169,61 +169,73 @@ void CalibreConnectActivity::loop() {
 
 void CalibreConnectActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto pageWidth = renderer.getScreenWidth();
-  const auto pageHeight = renderer.getScreenHeight();
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int pageWidth = safe.width;
+  const int pageHeight = safe.height;
 
   renderer.clearScreen();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_CALIBRE_WIRELESS));
+  CompactHeader::drawTitle(renderer, tr(STR_CALIBRE_WIRELESS));
   const auto height = renderer.getLineHeight(UI_10_FONT_ID);
-  const auto top = (pageHeight - height) / 2;
+  const auto top = safe.y + (pageHeight - height) / 2;
 
   if (state == CalibreConnectState::SERVER_STARTING) {
     renderer.drawCenteredText(UI_12_FONT_ID, top, tr(STR_CALIBRE_STARTING));
   } else if (state == CalibreConnectState::ERROR) {
     renderer.drawCenteredText(UI_12_FONT_ID, top, tr(STR_CONNECTION_FAILED), true, EpdFontFamily::BOLD);
   } else if (state == CalibreConnectState::SERVER_RUNNING) {
-    GUI.drawSubHeader(renderer, Rect{0, metrics.topPadding + metrics.headerHeight, pageWidth, metrics.tabBarHeight},
-                      connectedSSID.c_str(), (std::string(tr(STR_IP_ADDRESS_PREFIX)) + connectedIP).c_str());
+    const int subHeaderTop = CompactHeader::contentTop(renderer);
+    GUI.drawSubHeader(renderer, Rect{safe.x, subHeaderTop, pageWidth, metrics.tabBarHeight}, connectedSSID.c_str());
 
-    int y = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing * 4;
+    // Keep the network name and full address independently readable on narrow
+    // screens. Sharing one subheader row forces one of them to be truncated.
+    const std::string ipLabel = std::string(tr(STR_IP_ADDRESS_PREFIX)) + connectedIP;
+    const int ipTop = subHeaderTop + metrics.tabBarHeight + metrics.verticalSpacing;
+    renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding, ipTop, ipLabel.c_str());
+
+    int y = ipTop + height + metrics.verticalSpacing * 3;
     const auto heightText12 = renderer.getTextHeight(UI_12_FONT_ID);
-    renderer.drawText(UI_12_FONT_ID, metrics.contentSidePadding, y, tr(STR_CALIBRE_SETUP), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, safe.x + metrics.contentSidePadding, y, tr(STR_CALIBRE_SETUP), true,
+                      EpdFontFamily::BOLD);
     y += heightText12 + metrics.verticalSpacing * 2;
 
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, y, tr(STR_CALIBRE_INSTRUCTION_1));
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, y + height, tr(STR_CALIBRE_INSTRUCTION_2));
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, y + height * 2, tr(STR_CALIBRE_INSTRUCTION_3));
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, y + height * 3, tr(STR_CALIBRE_INSTRUCTION_4));
+    renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding, y, tr(STR_CALIBRE_INSTRUCTION_1));
+    renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding, y + height, tr(STR_CALIBRE_INSTRUCTION_2));
+    renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding, y + height * 2,
+                      tr(STR_CALIBRE_INSTRUCTION_3));
+    renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding, y + height * 3,
+                      tr(STR_CALIBRE_INSTRUCTION_4));
 
     y += height * 3 + metrics.verticalSpacing * 4;
-    renderer.drawText(UI_12_FONT_ID, metrics.contentSidePadding, y, tr(STR_CALIBRE_STATUS), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, safe.x + metrics.contentSidePadding, y, tr(STR_CALIBRE_STATUS), true,
+                      EpdFontFamily::BOLD);
     y += heightText12 + metrics.verticalSpacing * 2;
 
-    if (lastProgressTotal > 0 && lastProgressReceived <= lastProgressTotal) {
+    const bool showUploadProgress = progress.total > 0 && progress.received <= progress.total;
+    if (showUploadProgress) {
       std::string label = tr(STR_CALIBRE_RECEIVING);
-      if (!currentUploadName.empty()) {
-        label += ": " + currentUploadName;
+      if (!progress.filename.empty()) {
+        label += ": " + progress.filename;
         label = renderer.truncatedText(SMALL_FONT_ID, label.c_str(), pageWidth - metrics.contentSidePadding * 2,
                                        EpdFontFamily::REGULAR);
       }
-      renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, y, label.c_str());
+      renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding, y, label.c_str());
       GUI.drawProgressBar(renderer,
-                          Rect{metrics.contentSidePadding, y + height + metrics.verticalSpacing,
+                          Rect{safe.x + metrics.contentSidePadding, y + height + metrics.verticalSpacing,
                                pageWidth - metrics.contentSidePadding * 2, metrics.progressBarHeight},
-                          lastProgressReceived, lastProgressTotal);
+                          progress.received, progress.total);
       y += height + metrics.verticalSpacing * 2 + metrics.progressBarHeight;
     }
 
-    if (lastCompleteAt > 0 && (millis() - lastCompleteAt) < 6000) {
+    if (!showUploadProgress && lastCompleteAt > 0 && (millis() - lastCompleteAt) < 6000) {
       std::string msg = std::string(tr(STR_CALIBRE_RECEIVED)) + lastCompleteName;
       msg = renderer.truncatedText(SMALL_FONT_ID, msg.c_str(), pageWidth - metrics.contentSidePadding * 2,
                                    EpdFontFamily::REGULAR);
-      renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding, y, msg.c_str());
+      renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding, y, msg.c_str());
     }
 
-    const auto labels = mappedInput.mapLabels(tr(STR_EXIT), "", "", "");
+    const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_EXIT)), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
-  renderer.displayBuffer();
+  renderer.displayBuffer(screenTransitionRefresh.modeFor(static_cast<uint8_t>(state)));
 }

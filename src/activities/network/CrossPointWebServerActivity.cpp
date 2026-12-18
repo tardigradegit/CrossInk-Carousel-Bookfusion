@@ -1,21 +1,31 @@
+#include "activities/settings/BookFusionBrowserActivity.h"
 #include "CrossPointWebServerActivity.h"
 
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
+#include <Memory.h>
 #include <WiFi.h>
-#include <esp_task_wdt.h>
 
 #include <cstddef>
 
+#include "CrossPointState.h"
+#include "FilenameFontSystem.h"
 #include "MappedInputManager.h"
 #include "NetworkModeSelectionActivity.h"
+#include "SdCardFontSystem.h"
+#include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
+#include "activities/ActivityManager.h"
 #include "activities/network/CalibreConnectActivity.h"
-#include "activities/settings/BookFusionBrowserActivity.h"
+#include "activities/network/StatsUploadActivity.h"
+#include "components/CompactHeader.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/PluginEvents.h"
 #include "util/QrUtils.h"
 
 namespace {
@@ -32,6 +42,23 @@ constexpr int QR_CODE_HEIGHT = 198;
 DNSServer* dnsServer = nullptr;
 constexpr uint16_t DNS_PORT = 53;
 
+void stopDnsServer() {
+  if (!dnsServer) return;
+
+  dnsServer->stop();
+  delete dnsServer;
+  dnsServer = nullptr;
+}
+
+void restartMdns(const char* hostname, const char* tag) {
+  MDNS.end();
+  if (MDNS.begin(hostname)) {
+    LOG_DBG(tag, "mDNS started: http://%s.local/", hostname);
+  } else {
+    LOG_DBG(tag, "WARNING: mDNS failed to start");
+  }
+}
+
 // 0..4 bars from RSSI (dBm), with 3 dBm hysteresis on currentBars to suppress flicker.
 int barsForRssi(int rssi, int currentBars) {
   static constexpr int RISE_DBM[] = {-85, -75, -65, -55};
@@ -44,7 +71,14 @@ int barsForRssi(int rssi, int currentBars) {
 }  // namespace
 
 void CrossPointWebServerActivity::onEnter() {
+  // The server can replace the selected font through HTTP/WebDAV. Keep it
+  // closed throughout this activity and its Wi-Fi/password child screens.
+  filenameFontSystem.suspend(renderer);
   Activity::onEnter();
+  // Build or refresh the compact on-disk font index before Wi-Fi starts. The
+  // C3 has substantially more contiguous heap here than while serving HTTP.
+  sdFontSystem.ensureRegistry();
+  sdFontSystem.releaseForNetwork(renderer);
 
   LOG_DBG("WEBACT", "Free heap at onEnter: %d bytes", ESP.getFreeHeap());
 
@@ -57,8 +91,12 @@ void CrossPointWebServerActivity::onEnter() {
   lastHandleClientTime = 0;
   requestUpdate();
 
+  if (hasInitialNetworkMode) {
+    onNetworkModeSelected(initialNetworkMode);
+    return;
+  }
+
   // Launch network mode selection subactivity
-  LOG_DBG("WEBACT", "Launching NetworkModeSelectionActivity...");
   startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),
                          [this](const ActivityResult& result) {
                            if (result.isCancelled) {
@@ -70,101 +108,186 @@ void CrossPointWebServerActivity::onEnter() {
 }
 
 void CrossPointWebServerActivity::onExit() {
+  pluginevents::refreshSubscriptions();
+  library::invalidateLibraryIndex();
   Activity::onExit();
-
-  LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
 
   state = WebServerActivityState::SHUTTING_DOWN;
 
-  // Stop the web server first (before disconnecting WiFi)
-  stopWebServer();
+  // Every active WiFi exit already reboots to clear network heap
+  // fragmentation. Restart before graceful socket teardown: a stalled browser
+  // can otherwise keep WebSocketsServer::close() retrying writes for seconds.
+  // silentRestart() returns only when deep sleep is already in progress; that
+  // path still needs the explicit cleanup below.
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    if (returnBookPath.empty()) {
+      silentRestart();
+    } else {
+      silentRestartToReader();
+    }
+  }
 
-  // Stop mDNS
+  stopDnsServer();
   MDNS.end();
 
-  // Stop DNS server if running (AP mode)
+  // Stop local services before disconnecting/restarting WiFi.
+  stopWebServer();
+  MDNS.end();
   if (dnsServer) {
-    LOG_DBG("WEBACT", "Stopping DNS server...");
     dnsServer->stop();
     delete dnsServer;
     dnsServer = nullptr;
   }
-
-  // Brief wait for LWIP stack to flush pending packets
   delay(50);
 
-  // Disconnect WiFi gracefully
-  if (isApMode) {
-    LOG_DBG("WEBACT", "Stopping WiFi AP...");
-    WiFi.softAPdisconnect(true);
-  } else {
-    LOG_DBG("WEBACT", "Disconnecting WiFi (graceful)...");
-    WiFi.disconnect(false);  // false = don't erase credentials, send disconnect frame
+  // On the deep-sleep path silentRestart() returns without rebooting, so shut
+  // WiFi down after local services have released their sockets.
+  if (WiFi.getMode() != WIFI_MODE_NULL) {
+    if (isApMode) {
+      WiFi.softAPdisconnect(true);
+    } else {
+      WiFi.disconnect(false);
+    }
+    delay(30);
   }
-  delay(30);  // Allow disconnect frame to be sent
-
-  LOG_DBG("WEBACT", "Setting WiFi mode OFF...");
-  WiFi.mode(WIFI_OFF);
-  delay(30);  // Allow WiFi hardware to power down
 
   LOG_DBG("WEBACT", "Free heap at onExit end: %d bytes", ESP.getFreeHeap());
+  filenameFontSystem.resume();
 }
 
 void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) {
   const char* modeName = "Join Network";
   if (mode == NetworkMode::CONNECT_CALIBRE) {
     modeName = "Connect to Calibre";
+  } else if (mode == NetworkMode::OPDS_BROWSER) {
+    modeName = "OPDS Browser";
   } else if (mode == NetworkMode::CREATE_HOTSPOT) {
     modeName = "Create Hotspot";
-  } else if (mode == NetworkMode::BOOKFUSION) {
-    modeName = "BookFusion";
+  } else if (mode == NetworkMode::NEARBY_STATS_SYNC) {
+    modeName = "Nearby Stats Sync";
+  } else if (mode == NetworkMode::NEARBY_BOOK_RECEIVE) {
+    modeName = "Receive File";
+  } else if (mode == NetworkMode::SYNC_BOOKS) {
+    modeName = "Sync Books";
+  } else if (mode == NetworkMode::SYNC_READING_STATS) {
+    modeName = "Sync Reading Stats";
+  } else if (mode == NetworkMode::SYNC_CLIPPINGS) {
+    modeName = "Sync Clippings";
   }
   LOG_DBG("WEBACT", "Network mode selected: %s", modeName);
+
+  if (mode == NetworkMode::USB_DRIVE) {
+    activityManager.goToUsbDrive();
+    return;
+  }
+
+  if (mode == NetworkMode::SYNC_BOOKS || mode == NetworkMode::SYNC_READING_STATS ||
+      mode == NetworkMode::SYNC_CLIPPINGS) {
+    // Sync Books asks first; the targeted uploads start straight away. Each
+    // brings up Wi-Fi itself, like Sync Folder.
+    const auto scope = mode == NetworkMode::SYNC_BOOKS           ? StatsUploadActivity::Scope::Library
+                       : mode == NetworkMode::SYNC_READING_STATS ? StatsUploadActivity::Scope::ReadingStats
+                                                                 : StatsUploadActivity::Scope::Clippings;
+    auto sync = makeUniqueNoThrow<StatsUploadActivity>(renderer, mappedInput, std::string{}, scope,
+                                                       scope != StatsUploadActivity::Scope::Library);
+    if (!sync) {
+      LOG_ERR("WEBACT", "Cannot allocate sync activity");
+      exitToOrigin();
+      return;
+    }
+    sync->setReturnToFileTransfer(returnBookPath, networkBootReady);
+    // Back here after a cancelled Join Network, the radio can still be on; drop
+    // it so leaving this screen does not reboot before the sync runs. The sync
+    // reboots on leave itself when this is the minimal network boot.
+    if (WiFi.getMode() != WIFI_MODE_NULL) {
+      WiFi.disconnect(false);
+      WiFi.mode(WIFI_OFF);
+    }
+    activityManager.replaceActivity(std::move(sync));
+    return;
+  }
+  if (mode == NetworkMode::BOOKFUSION) {
+    activityManager.replaceActivity(std::make_unique<BookFusionBrowserActivity>(renderer, mappedInput));
+    return;
+  }
+  if (mode == NetworkMode::OPDS_BROWSER) {
+    activityManager.goToBrowser();
+    return;
+  }
 
   networkMode = mode;
   isApMode = (mode == NetworkMode::CREATE_HOTSPOT);
 
-  if (mode == NetworkMode::BOOKFUSION) {
-    startActivityForResult(
-        std::make_unique<BookFusionBrowserActivity>(renderer, mappedInput), [this](const ActivityResult& result) {
-          // Return to mode selection when the browser exits
-          state = WebServerActivityState::MODE_SELECTION;
-          startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),
-                                 [this](const ActivityResult& result) {
-                                   if (result.isCancelled) {
-                                     exitToOrigin();
-                                   } else {
-                                     onNetworkModeSelected(std::get<NetworkModeResult>(result.data).mode);
-                                   }
-                                 });
-        });
+  if (mode == NetworkMode::NEARBY_STATS_SYNC) {
+    activityManager.goToNearbyStatsSync();
+    return;
+  }
+  if (mode == NetworkMode::NEARBY_BOOK_RECEIVE) {
+    activityManager.goToNearbyBookReceive();
+    return;
+  }
+
+  if (!networkBootReady) {
+    switch (mode) {
+      case NetworkMode::JOIN_NETWORK:
+        activityManager.goToJoinNetworkFileTransfer(returnBookPath);
+        break;
+      case NetworkMode::CONNECT_CALIBRE:
+        activityManager.goToCalibreWireless(returnBookPath);
+        break;
+      case NetworkMode::CREATE_HOTSPOT:
+        activityManager.goToHotspotFileTransfer(returnBookPath);
+        break;
+      case NetworkMode::USB_DRIVE:
+        activityManager.goToUsbDrive();
+        break;
+      case NetworkMode::BOOKFUSION:
+      case NetworkMode::OPDS_BROWSER:
+      case NetworkMode::NEARBY_STATS_SYNC:
+      case NetworkMode::NEARBY_BOOK_RECEIVE:
+      case NetworkMode::SYNC_BOOKS:
+      case NetworkMode::SYNC_READING_STATS:
+      case NetworkMode::SYNC_CLIPPINGS:
+        break;
+    }
     return;
   }
 
   if (mode == NetworkMode::CONNECT_CALIBRE) {
-    startActivityForResult(
-        std::make_unique<CalibreConnectActivity>(renderer, mappedInput), [this](const ActivityResult& result) {
-          state = WebServerActivityState::MODE_SELECTION;
+    // The child activity must survive this callback; allocate only its small control object on the heap.
+    auto calibreActivity = makeUniqueNoThrow<CalibreConnectActivity>(renderer, mappedInput, !returnBookPath.empty());
+    if (!calibreActivity) {
+      LOG_ERR("WEBACT", "OOM: Calibre activity (size=%u free=%u maxAlloc=%u)",
+              static_cast<unsigned>(sizeof(CalibreConnectActivity)), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+      exitToOrigin();
+      return;
+    }
 
-          startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),
-                                 [this](const ActivityResult& result) {
-                                   if (result.isCancelled) {
-                                     exitToOrigin();
-                                   } else {
-                                     onNetworkModeSelected(std::get<NetworkModeResult>(result.data).mode);
-                                   }
-                                 });
-        });
+    startActivityForResult(std::move(calibreActivity), [this](const ActivityResult& result) {
+      state = WebServerActivityState::MODE_SELECTION;
+
+      if (networkBootReady) {
+        exitToOrigin();
+        return;
+      }
+
+      startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),
+                             [this](const ActivityResult& result) {
+                               if (result.isCancelled) {
+                                 exitToOrigin();
+                               } else {
+                                 onNetworkModeSelected(std::get<NetworkModeResult>(result.data).mode);
+                               }
+                             });
+    });
     return;
   }
 
   if (mode == NetworkMode::JOIN_NETWORK) {
     // STA mode - launch WiFi selection
-    LOG_DBG("WEBACT", "Turning on WiFi (STA mode)...");
     WiFi.mode(WIFI_STA);
 
     state = WebServerActivityState::WIFI_SELECTION;
-    LOG_DBG("WEBACT", "Launching WifiSelectionActivity...");
     startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                            [this](const ActivityResult& result) {
                              if (!result.isCancelled) {
@@ -183,16 +306,12 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 }
 
 void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) {
-  LOG_DBG("WEBACT", "WifiSelectionActivity completed, connected=%d", connected);
-
   if (connected) {
     // Get connection info before exiting subactivity
     isApMode = false;
 
     // Start mDNS for hostname resolution
-    if (MDNS.begin(AP_HOSTNAME)) {
-      LOG_DBG("WEBACT", "mDNS started: http://%s.local/", AP_HOSTNAME);
-    }
+    restartMdns(AP_HOSTNAME, "WEBACT");
 
     // Start the web server
     startWebServer();
@@ -212,7 +331,6 @@ void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) 
 }
 
 void CrossPointWebServerActivity::startAccessPoint() {
-  LOG_DBG("WEBACT", "Starting Access Point mode...");
   LOG_DBG("WEBACT", "Free heap before AP start: %d bytes", ESP.getFreeHeap());
 
   // Configure and start the AP
@@ -243,23 +361,15 @@ void CrossPointWebServerActivity::startAccessPoint() {
   connectedIP = ipStr;
   connectedSSID = AP_SSID;
 
-  LOG_DBG("WEBACT", "Access Point started!");
-  LOG_DBG("WEBACT", "SSID: %s", AP_SSID);
-  LOG_DBG("WEBACT", "IP: %s", connectedIP.c_str());
-
   // Start mDNS for hostname resolution
-  if (MDNS.begin(AP_HOSTNAME)) {
-    LOG_DBG("WEBACT", "mDNS started: http://%s.local/", AP_HOSTNAME);
-  } else {
-    LOG_DBG("WEBACT", "WARNING: mDNS failed to start");
-  }
+  restartMdns(AP_HOSTNAME, "WEBACT");
 
   // Start DNS server for captive portal behavior
   // This redirects all DNS queries to our IP, making any domain typed resolve to us
+  stopDnsServer();
   dnsServer = new DNSServer();
   dnsServer->setErrorReplyCode(DNSReplyCode::NoError);
   dnsServer->start(DNS_PORT, "*", apIP);
-  LOG_DBG("WEBACT", "DNS server started for captive portal");
 
   LOG_DBG("WEBACT", "Free heap after AP start: %d bytes", ESP.getFreeHeap());
 
@@ -268,15 +378,16 @@ void CrossPointWebServerActivity::startAccessPoint() {
 }
 
 void CrossPointWebServerActivity::startWebServer() {
-  LOG_DBG("WEBACT", "Starting web server...");
-
   // Create the web server instance
   webServer.reset(new CrossPointWebServer());
+  leaveRequested = false;
+  webServer->setUploadCancelCheck(
+      [](void* context) { return static_cast<CrossPointWebServerActivity*>(context)->checkUploadCancellation(); },
+      this);
   webServer->begin();
 
   if (webServer->isRunning()) {
     state = WebServerActivityState::SERVER_RUNNING;
-    LOG_DBG("WEBACT", "Web server started successfully");
     lastWifiBars = isApMode ? 0 : barsForRssi(WiFi.RSSI(), 0);
 
     // Force an immediate render since we're transitioning from a subactivity
@@ -290,25 +401,53 @@ void CrossPointWebServerActivity::startWebServer() {
   }
 }
 
+bool CrossPointWebServerActivity::checkUploadCancellation() {
+  if (leaveRequested) return true;
+  // Only poll here while a multipart body blocks the main loop. HalGPIO::update
+  // already re-samples pending physical-button debounce; no extra delay needed.
+  mappedInput.update();
+  leaveRequested = exitRequested() || mappedInput.isPressed(MappedInputManager::Button::Back);
+  return leaveRequested;
+}
+
 void CrossPointWebServerActivity::exitToOrigin() {
+  if (networkBootReady) {
+    if (returnBookPath.empty()) {
+      silentRestart();
+    } else {
+      silentRestartToReader();
+    }
+    return;
+  }
+
   if (returnBookPath.empty()) {
     onGoHome();
     return;
   }
 
+  // A portal rename updates the persisted resume path while this activity's
+  // original return path still contains the old filename.
+  if (!Storage.exists(returnBookPath.c_str()) && !APP_STATE.openEpubPath.empty() &&
+      Storage.exists(APP_STATE.openEpubPath.c_str())) {
+    returnBookPath = APP_STATE.openEpubPath;
+  }
   activityManager.goToReader(returnBookPath, true);
 }
 
 void CrossPointWebServerActivity::stopWebServer() {
   if (webServer && webServer->isRunning()) {
-    LOG_DBG("WEBACT", "Stopping web server...");
     webServer->stop();
-    LOG_DBG("WEBACT", "Web server stopped");
   }
   webServer.reset();
 }
 
 void CrossPointWebServerActivity::loop() {
+  if ((state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) &&
+      exitRequested()) {
+    exitToOrigin();
+    return;
+  }
+
   // Handle different states
   if (state == WebServerActivityState::SERVER_RUNNING) {
     // Handle DNS requests for captive portal (AP mode only)
@@ -361,7 +500,7 @@ void CrossPointWebServerActivity::loop() {
       }
     }
 
-    // Handle web server requests - maximize throughput with watchdog safety
+    // Handle web server requests while keeping input responsive.
     if (webServer && webServer->isRunning()) {
       const unsigned long timeSinceLastHandleClient = millis() - lastHandleClientTime;
 
@@ -370,38 +509,23 @@ void CrossPointWebServerActivity::loop() {
         LOG_DBG("WEBACT", "WARNING: %lu ms gap since last handleClient", timeSinceLastHandleClient);
       }
 
-      // Reset watchdog BEFORE processing - HTTP header parsing can be slow
-      esp_task_wdt_reset();
-
-      // Process HTTP requests in tight loop for maximum throughput
-      // More iterations = more data processed per main loop cycle
-      constexpr int MAX_ITERATIONS = 500;
+      // Process a batch of HTTP requests, then return to the main loop, which
+      // skips its delay while the server runs. Input is polled only there:
+      // every update() clears the previous poll's one-shot touch events
+      // (touch-down, release, completed two-finger swipes), so polling here
+      // dropped them before the ActivityManager's edge-slide and two-finger
+      // gesture handling could see them. The batch matches the old poll
+      // interval, so exit buttons stay as responsive as before.
+      constexpr int MAX_ITERATIONS = 64;
       for (int i = 0; i < MAX_ITERATIONS && webServer->isRunning(); i++) {
         webServer->handleClient();
-        // Reset watchdog every 32 iterations
-        if ((i & 0x1F) == 0x1F) {
-          esp_task_wdt_reset();
-        }
-        // Yield and check for exit button every 64 iterations
-        if ((i & 0x3F) == 0x3F) {
-          yield();
-          // Force trigger an update of which buttons are being pressed so be have accurate state
-          // for back button checking
-          mappedInput.update();
-          // Check for exit button inside loop for responsiveness
-          if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-            exitToOrigin();
-            return;
-          }
+        if (leaveRequested) {
+          // The callback only cancels I/O. Navigate after the server unwinds.
+          exitToOrigin();
+          return;
         }
       }
       lastHandleClientTime = millis();
-    }
-
-    // Handle exit on Back button (also check outside loop)
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      exitToOrigin();
-      return;
     }
   }
 }
@@ -411,60 +535,69 @@ void CrossPointWebServerActivity::render(RenderLock&&) {
   // Subactivities handle their own rendering
   if (state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) {
     renderer.clearScreen();
-    const auto& metrics = UITheme::getInstance().getMetrics();
-    const auto pageWidth = renderer.getScreenWidth();
     const auto pageHeight = renderer.getScreenHeight();
 
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight},
-                   isApMode ? tr(STR_HOTSPOT_MODE) : tr(STR_FILE_TRANSFER), nullptr);
-
     if (state == WebServerActivityState::SERVER_RUNNING) {
-      GUI.drawSubHeader(renderer, Rect{0, metrics.topPadding + metrics.headerHeight, pageWidth, metrics.tabBarHeight},
-                        connectedSSID.c_str());
       renderServerRunning();
     } else {
+      renderHeader();
       const auto height = renderer.getLineHeight(UI_10_FONT_ID);
       const auto top = (pageHeight - height) / 2;
       renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_STARTING_HOTSPOT));
     }
-    renderer.displayBuffer();
+    renderer.displayBuffer(screenTransitionRefresh.modeFor(static_cast<uint8_t>(state)));
   }
+}
+
+void CrossPointWebServerActivity::renderHeader() const {
+  const char* title = isApMode ? tr(STR_HOTSPOT_MODE) : tr(STR_FILE_TRANSFER);
+  if (mappedInput.hasTouchHardware()) {
+    TouchHeaderBackButton::drawCompact(renderer, title);
+  } else {
+    CompactHeader::drawTitle(renderer, title);
+  }
+}
+
+bool CrossPointWebServerActivity::exitRequested() const {
+  return TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+         mappedInput.wasPressed(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture();
 }
 
 void CrossPointWebServerActivity::renderServerRunning() const {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto pageWidth = renderer.getScreenWidth();
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int pageWidth = safe.width;
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight},
-                 isApMode ? tr(STR_HOTSPOT_MODE) : tr(STR_FILE_TRANSFER), nullptr);
-  GUI.drawSubHeader(renderer, Rect{0, metrics.topPadding + metrics.headerHeight, pageWidth, metrics.tabBarHeight},
-                    connectedSSID.c_str());
+  renderHeader();
+  const int subHeaderTop = CompactHeader::contentTop(renderer);
+  GUI.drawSubHeader(renderer, Rect{safe.x, subHeaderTop, pageWidth, metrics.tabBarHeight}, connectedSSID.c_str());
 
   if (!isApMode) {
-    renderWifiIndicator(metrics.topPadding + metrics.headerHeight);
+    renderWifiIndicator(subHeaderTop);
   }
 
-  int startY = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing * 2;
+  int startY = subHeaderTop + metrics.tabBarHeight + metrics.verticalSpacing * 2;
   int height10 = renderer.getLineHeight(UI_10_FONT_ID);
   if (isApMode) {
     // AP mode display
-    renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, startY, tr(STR_CONNECT_WIFI_HINT), true,
+    renderer.drawText(UI_10_FONT_ID, safe.x + metrics.contentSidePadding, startY, tr(STR_CONNECT_WIFI_HINT), true,
                       EpdFontFamily::BOLD);
     startY += height10 + metrics.verticalSpacing * 2;
 
     // Show QR code for Wifi
-    const std::string wifiConfig = std::string("WIFI:S:") + connectedSSID + ";;";
-    const Rect qrBoundsWifi(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+    // follows spec at https://github.com/zxing/zxing/wiki/Barcode-Contents#wi-fi-network-config-android-ios-11
+    const std::string wifiConfig = std::string("WIFI:T:nopass;S:") + connectedSSID + ";;";
+    const Rect qrBoundsWifi(safe.x + metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
     QrUtils::drawQrCode(renderer, qrBoundsWifi, wifiConfig);
 
     // Show network name
-    renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 80,
-                      connectedSSID.c_str());
+    renderer.drawText(UI_10_FONT_ID, safe.x + metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing,
+                      startY + 80, connectedSSID.c_str());
 
     startY += QR_CODE_HEIGHT + 2 * metrics.verticalSpacing;
 
     // Show primary URL (hostname)
-    renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, startY, tr(STR_OPEN_URL_HINT), true,
+    renderer.drawText(UI_10_FONT_ID, safe.x + metrics.contentSidePadding, startY, tr(STR_OPEN_URL_HINT), true,
                       EpdFontFamily::BOLD);
     startY += height10 + metrics.verticalSpacing * 2;
 
@@ -472,14 +605,14 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + "/";
 
     // Show QR code for URL
-    const Rect qrBoundsUrl(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+    const Rect qrBoundsUrl(safe.x + metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
     QrUtils::drawQrCode(renderer, qrBoundsUrl, hostnameUrl);
 
     // Show IP address as fallback
-    renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 80,
-                      hostnameUrl.c_str());
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 100,
-                      ipUrl.c_str());
+    renderer.drawText(UI_10_FONT_ID, safe.x + metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing,
+                      startY + 80, hostnameUrl.c_str());
+    renderer.drawText(SMALL_FONT_ID, safe.x + metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing,
+                      startY + 100, ipUrl.c_str());
   } else {
     startY += metrics.verticalSpacing * 2;
 
@@ -492,7 +625,7 @@ void CrossPointWebServerActivity::renderServerRunning() const {
 
     // Show QR code for URL
     std::string webInfo = "http://" + connectedIP + "/";
-    const Rect qrBounds((pageWidth - QR_CODE_WIDTH) / 2, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
+    const Rect qrBounds(safe.x + (pageWidth - QR_CODE_WIDTH) / 2, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
     QrUtils::drawQrCode(renderer, qrBounds, webInfo);
     startY += QR_CODE_HEIGHT + metrics.verticalSpacing * 2;
 
@@ -505,7 +638,7 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     renderer.drawCenteredText(SMALL_FONT_ID, startY, hostnameUrl.c_str(), true);
   }
 
-  const auto labels = mappedInput.mapLabels(tr(STR_EXIT), "", "", "");
+  const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_EXIT)), "", "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
@@ -516,7 +649,8 @@ void CrossPointWebServerActivity::renderWifiIndicator(int subHeaderTop) const {
   constexpr int ICON_HEIGHT = 14;
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int iconWidth = BAR_COUNT * BAR_WIDTH + (BAR_COUNT - 1) * BAR_GAP;
-  const int iconRight = renderer.getScreenWidth() - metrics.contentSidePadding;
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int iconRight = safe.x + safe.width - metrics.contentSidePadding;
   const int iconLeft = iconRight - iconWidth;
   const int iconBottom = subHeaderTop + metrics.tabBarHeight - metrics.verticalSpacing;
 

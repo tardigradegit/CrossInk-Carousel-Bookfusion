@@ -1,63 +1,78 @@
 #pragma once
+
+#include <HalClock.h>
+
 #include <string>
-#include <vector>
 
 #include "../Activity.h"
 #include "BookReadingStats.h"
+#include "BookStatsView.h"
 #include "GlobalReadingStats.h"
 
-// Reading-stats screen with two-section layout:
-//   Top: cover image (left) + per-book stats (right)
-//   Bottom: all-time aggregate stats (full width)
-// Left/Right buttons cycle through recent books that have stats; on the
-// initial book the caller's `stats` are shown (so the reader's in-memory
-// in-progress session time survives), other books reload from disk.
 class BookStatsActivity final : public Activity {
-  struct NavEntry {
-    std::string path;
-    std::string title;
-    std::string author;
-    std::string coverBmpPath;
-  };
+  enum class Page : uint8_t { PerBook, ThisDevice, AllDevices, EditDates };
 
-  // Constructor inputs.
-  std::string initialBookPath;
-  std::string initialBookTitle;
-  std::string initialCoverBmpPath;
-  BookReadingStats initialStats;
+  std::string bookTitle;
+  std::string bookCachePath;
+  std::string syncBookPath;  // the book, for the sync pending-push list; empty when unknown
+  BookReadingStats stats;
+  bool savedCompleted = false;  // finished state last written, to spot a change on save
   GlobalReadingStats globalStats;
-  // True when launched via replaceActivity from Home (back lands on home,
-  // so the leftmost button hint should say "Home"). False when launched
-  // via startActivityForResult from the reader (back returns to the open
-  // book, so the hint stays "Back"). Default preserves the reader path.
-  bool backToHome = false;
+  GlobalReadingStats allDevicesStats;
+  DailyReadingStats::Summary dailySummary;
+  bool showAllDevicesStats = false;
+  bool returnToHomeOnExit = false;
+  float progressPercent = -1.0f;
+  bool hasEstimatedTimeLeft = false;
+  uint32_t estimatedTimeLeftSeconds = 0;
+  GfxRenderer::Orientation previousOrientation = GfxRenderer::Orientation::Portrait;
+  Page page = Page::PerBook;
+  int selectedEditField = 0;
+  bool didChangeStats = false;
+  BookReadingStats dateEditStatsSnapshot;
+  GlobalReadingStats dateEditGlobalStatsSnapshot;
+  bool dateEditSnapshotValid = false;
+  bool didChangeStatsBeforeDateEdit = false;
+  bool ignoreInitialBackRelease = false;
+  bool ignoreInitialConfirmRelease = false;
+  bool ignoreInitialPowerRelease = false;
 
-  // Navigation state populated in onEnter().
-  std::vector<NavEntry> nav;
-  int currentIndex = 0;
-  // True until the user navigates away from the initial book; lets the
-  // reader's live session time survive on first display.
-  bool useInitialStats = true;
-
-  // What the active render is showing.
-  BookReadingStats currentStats;
-  std::string currentTitle;
-  std::string currentAuthor;
-  std::string currentCoverBmpPath;
-  std::string currentBookPath;
-  // Reading-progress (0..100, or <0 if unknown) for the active book. Loaded
-  // alongside currentStats in loadCurrent() to keep render() cheap.
-  float currentProgressPercent = -1.0f;
-
-  void buildNavList();
-  void loadCurrent(int index);
+  bool hasEditableBook() const { return !bookCachePath.empty() && halClock.isAvailable(); }
+  bool usesNoRtcSingleScreenLayout() const { return !halClock.isAvailable(); }
+  void refreshAllDevicesStats();
+  void loadDailySummary();
+  void saveStats();
+  void beginDateEditing();
+  void finishDateEditing(bool saveChanges);
+  void cycleEditField();
+  void adjustSelectedDateField(int delta);
+  void applyCompletedState(bool completed);
+  ReadingStatsDate defaultDateForField(bool finishedField) const;
+  void clearEditedDate(bool finishedField);
+  bool shouldClearDateOnAdjust(const ReadingStatsDate& date, bool finishedField, int fieldIndex, int delta) const;
+  void normalizeEditedDates(const bool editedFinishedField);
+  void exitStatsActivity();
+  bool showPreviousStatsPage();
+  bool showNextStatsPage();
+  bool selectEditFieldFromTouchTarget(int touchTarget);
+  // "This Device" totals sync from here; needs a configured sync account.
+  bool canSyncReadingStats() const;
+  void startSyncReadingStats();
 
  public:
-  BookStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& bookPath,
-                    const std::string& title, const std::string& coverBmpPath, const BookReadingStats& stats,
-                    const GlobalReadingStats& globalStats, bool backToHome = false);
+  // The book these stats belong to, so date edits are queued for the next sync.
+  void setSyncBookPath(std::string path) { syncBookPath = std::move(path); }
+  BookStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& title,
+                    const std::string& bookCachePath, const BookReadingStats& stats, float progressPercent,
+                    bool hasEstimatedTimeLeft, uint32_t estimatedTimeLeftSeconds, const GlobalReadingStats& globalStats,
+                    bool returnToHomeOnExit = false);
+  BookStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& title,
+                    const std::string& bookCachePath, const BookReadingStats& stats, float progressPercent,
+                    bool hasEstimatedTimeLeft, uint32_t estimatedTimeLeftSeconds, const GlobalReadingStats& globalStats,
+                    const GlobalReadingStats& allDevicesStats, bool returnToHomeOnExit = false);
 
   void onEnter() override;
+  void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
   bool allowPowerAsConfirmInReaderMode() const override { return true; }

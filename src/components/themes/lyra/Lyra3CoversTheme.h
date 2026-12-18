@@ -12,7 +12,7 @@ constexpr ThemeMetrics values = [] {
   v.menuRowHeight = 46;
   v.homeCoverTileHeight = 300;
   v.homeRecentBooksCount = 3;
-  v.keyboardKeyHeight = 50;
+  v.keyboardKeyHeight = 56;
   v.keyboardCenteredText = true;
   return v;
 }();
@@ -23,7 +23,6 @@ class Lyra3CoversTheme : public LyraTheme {
   void drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                            int selectorIndex, bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,
                            const std::function<bool()>& storeCoverBuffer, const BookReadingStats* stats = nullptr,
-                           float progressPercent = -1.0f,
-                           const std::vector<std::vector<uint8_t>>* thumbDataBuffers = nullptr,
-                           const std::vector<DecodedThumb>* decodedThumbs = nullptr) const override;
+                           float progressPercent = -1.0f, const GlobalReadingStats* globalStats = nullptr,
+                           const char* currentChapterTitle = nullptr) const override;
 };

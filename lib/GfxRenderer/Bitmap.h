@@ -3,6 +3,7 @@
 #include <HalStorage.h>
 
 #include <cstdint>
+#include <memory>
 
 #include "BitmapHelpers.h"
 
@@ -64,22 +65,21 @@ class Bitmap {
  public:
   static const char* errorToString(BmpReaderError err);
 
-  // File-backed bitmap. The caller owns `file` and must keep it open for the
-  // lifetime of any read on this Bitmap. Used everywhere we stream a thumb
-  // straight off the SD card.
-  explicit Bitmap(FsFile& file, bool dithering = false) : fileBacking(&file), dithering(dithering) {}
-  // Memory-backed bitmap. `data` must hold a full, valid BMP file (header +
-  // pixel rows) and stay alive for the lifetime of this Bitmap. Used by the
-  // Flow home carousel: thumbnails are slurped into a RAM cache at home-enter
-  // so the per-render path doesn't reopen the SD file for every scroll.
-  Bitmap(const uint8_t* data, size_t size, bool dithering = false)
-      : fileBacking(nullptr), memBacking(data), memSize(size), dithering(dithering) {}
+  explicit Bitmap(HalFile& file, bool dithering = false, ImageToneProfile toneProfile = ImageToneProfile::Legacy)
+      : file(file), dithering(dithering), toneProfile(toneProfile) {}
   ~Bitmap();
   BmpReaderError parseHeaders();
   BmpReaderError readNextRow(uint8_t* data, uint8_t* rowBuffer) const;
   BmpReaderError rewindToData() const;
-  int getWidth() const { return width; }
-  int getHeight() const { return height; }
+  // Unprocessed luminance of display-order row y (0 = top), without changing dither state.
+  BmpReaderError readRowGray(int y, uint8_t* gray, uint8_t* rowBuffer) const;
+  bool hasNativePalette() const { return nativePalette; }
+  // Downsample high-color images before error diffusion. This is intentionally
+  // limited to smaller output dimensions; the renderer still handles upscale.
+  bool setDitheredOutputSize(int targetWidth, int targetHeight);
+  ImageToneProfile getToneProfile() const { return toneProfile; }
+  int getWidth() const { return outputWidth; }
+  int getHeight() const { return outputHeight; }
   bool isTopDown() const { return topDown; }
   bool hasGreyscale() const { return bpp > 1; }
   int getRowBytes() const { return rowBytes; }
@@ -87,21 +87,14 @@ class Bitmap {
   uint16_t getBpp() const { return bpp; }
 
  private:
-  // Backing-store-agnostic I/O primitives. Each branches on whether the
-  // bitmap was constructed against a file or a memory buffer.
-  bool isOpen() const;
-  bool seekAbsolute(size_t pos) const;
-  bool seekRelative(int64_t offset) const;
-  int readBlock(void* buf, size_t count) const;
-  uint8_t readByte() const;
-  uint16_t readLE16() const;
-  uint32_t readLE32() const;
+  static uint16_t readLE16(HalFile& f);
+  static uint32_t readLE32(HalFile& f);
+  uint8_t pixelLuminance(const uint8_t* row, int x) const;
+  BmpReaderError readAveragedRow(uint8_t* rowBuffer) const;
 
-  FsFile* fileBacking = nullptr;
-  const uint8_t* memBacking = nullptr;
-  size_t memSize = 0;
-  mutable size_t memPos = 0;
+  HalFile& file;
   bool dithering = false;
+  ImageToneProfile toneProfile = ImageToneProfile::Legacy;
   int width = 0;
   int height = 0;
   bool topDown = false;
@@ -110,12 +103,16 @@ class Bitmap {
   uint32_t colorsUsed = 0;
   bool nativePalette = false;  // true if all palette entries map to native gray levels
   int rowBytes = 0;
+  int outputWidth = 0;
+  int outputHeight = 0;
+  std::unique_ptr<uint32_t[]> resampleSums;
   uint8_t paletteLum[256] = {};
 
   // Dithering state (mutable for const methods)
   mutable int16_t* errorCurRow = nullptr;
   mutable int16_t* errorNextRow = nullptr;
-  mutable int prevRowY = -1;  // Track row progression for error propagation
+  mutable int sourceRowsRead = 0;
+  mutable int outputRowsRead = 0;
 
   mutable AtkinsonDitherer* atkinsonDitherer = nullptr;
   mutable FloydSteinbergDitherer* fsDitherer = nullptr;

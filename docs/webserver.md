@@ -1,240 +1,178 @@
----
-title: Web Server
-nav_order: 3
----
-
 # Web Server Guide
 
-This guide explains how to connect your CrossPoint Reader to WiFi and use the built-in web server to upload files from your computer or phone.
+This guide explains how to use CrossInk's built-in web server. It lets you
+manage your reader from a phone, tablet, or computer browser: copy books over,
+change settings, and add fonts. No cables or SD card swapping needed.
 
 ## Overview
 
-CrossPoint Reader includes a built-in web server that allows you to:
+The web server runs while the reader is in **Join a Network**, **Create
+Hotspot**, or **Calibre Wireless** mode (all started from **File Transfer**).
+From a browser it can:
 
-- Upload files wirelessly from any device on the same WiFi network
-- Browse and manage files on your device's SD card
-- Create folders to organize your library
-- Delete files and folders
+- Upload, download, rename, move, and delete files on the SD card
+- Create folders
+- Edit many device settings
+- Manage saved Wi-Fi networks and OPDS servers (online book catalogs)
+- Upload and delete SD-card font families
+- Accept WebDAV clients and Calibre wireless uploads
 
-## Prerequisites
+The server does not require a password. Use it only on a private network you
+trust, or in hotspot mode when you control who is connected.
 
-- Your CrossPoint Reader device
-- A WiFi network
-- A computer, phone, or tablet connected to the **same WiFi network**
+## Starting File Transfer
 
----
+1. From the Home screen, select **File Transfer**.
+2. Choose one of the available modes:
 
-## Step 1: Accessing the WiFi Screen
+| Mode                 | Use when                                                               |
+| -------------------- | ---------------------------------------------------------------------- |
+| **Join a Network**   | You want the reader to join your home Wi-Fi network.                   |
+| **Calibre Wireless** | You want to receive books from the CrossPoint Calibre plugin workflow. |
+| **Create Hotspot**   | You want the reader to create its own open Wi-Fi network.              |
 
-1. From the main menu or file browser, navigate to the **Settings** screen
-2. Select the **WiFi** option
-3. The device will automatically start scanning for available networks
+The File Transfer screen also lists **USB Drive** (X4 Classic and X4 Pro only),
+the **Sync Server** actions, and **Nearby Device** options. Those do not use the
+web server. See [Reading Stats Sync](./reading-stats-sync.md) and
+[Nearby File Transfer](./nearby-file-transfer.md).
 
----
+## Join a Network Mode
 
-## Step 2: Connecting to WiFi
+1. Select **Join a Network**.
+2. If you have saved Wi-Fi credentials, CrossInk first tries the last
+   connected network, then other visible saved networks in signal-strength
+   order. Press **Back** to cancel or **Confirm** to stop auto-connect and show
+   the network list.
+3. If the network list is shown, pick a 2.4 GHz Wi-Fi network from the scan
+   results.
+4. Enter the password if prompted.
+5. Save the password if you want the reader to reconnect automatically next time.
 
-### Viewing Available Networks
+After connection, the reader shows:
 
-Once the scan completes, you'll see a list of available WiFi networks with the following indicators:
+- The connected Wi-Fi network name
+- A QR code for the web URL
+- The direct IP address, for example `http://192.168.1.102/`
+- A name-based address, usually `http://crosspoint.local/`
 
-- **Signal strength bars** (`||||`, `|||`, `||`, `|`) - Shows connection quality
-- **`*` symbol** - Indicates the network is password-protected (encrypted)
-- **`+` symbol** - Indicates you have previously saved credentials for this network
+Type either address into the browser of a phone, tablet, or computer on the same
+Wi-Fi network, or scan the QR code.
 
-<img src="./images/wifi/wifi_networks.jpeg" height="500">
+## Create Hotspot Mode
 
-### Selecting a Network
+1. Select **Create Hotspot**.
+2. Connect your phone or computer to the open Wi-Fi network:
 
-1. Use the **Left/Right** (or **Volume Up/Down**) buttons to navigate through the network list
-2. Press **Confirm** to select the highlighted network
+```text
+CrossPoint-Reader
+```
 
-### Entering Password (for encrypted networks)
+3. Open the URL shown on the reader. `http://crosspoint.local/` is preferred
+   when supported; the fallback IP is typically `http://192.168.4.1/`.
 
-If the network requires a password:
+The reader shows one QR code for joining the hotspot and another for opening the
+web interface. The hotspot has no password, so turn it off (leave File Transfer)
+when you are done.
 
-1. An on-screen keyboard will appear
-2. Use the navigation buttons to select characters
-3. Press **Confirm** to enter each character
-4. When complete, select the **Done** option on the keyboard
+## Calibre Wireless Mode
 
-<img src="./images/wifi/wifi_password.jpeg" height="500">
+Calibre Wireless joins your Wi-Fi network like **Join a Network** does, then shows
+setup instructions and upload progress on the reader. Keep the screen open while
+you send books from Calibre. Use this mode with the CrossPoint Calibre plugin to send books from your computer.
 
-**Note:** If you've previously connected to this network, the saved password will be used automatically.
+For Calibre OPDS browsing, add `/opds` to the catalog URL when configuring an
+OPDS server.
 
-### Connection Process
+## Web Interface
 
-The device will display "Connecting..." while establishing the connection. This typically takes 5-10 seconds.
+The browser page has four tabs along the top: **Home**, **File Manager**,
+**Settings**, and **Fonts**.
 
-### Saving Credentials
+### Home
 
-If this is a new network, you'll be prompted to save the password:
-
-- Select **Yes** to save credentials for automatic connection next time (NOTE: These are stored in plaintext on the device's SD card. Do not use this for sensitive networks.)
-- Select **No** to connect without saving
-
----
-
-## Step 3: Connection Success
-
-Once connected, the screen will display:
-
-- **Network name** (SSID)
-- **IP Address** (e.g., `192.168.1.102`)
-- **Web server URL** (e.g., `http://192.168.1.102/`)
-
-<img src="./images/wifi/wifi_connected.jpeg" height="500">
-
-**Important:** Make note of the IP address - you'll need this to access the web interface from your computer or phone.
-
----
-
-## Step 4: Accessing the Web Interface
-
-### From a Computer
-
-1. Ensure your computer is connected to the **same WiFi network** as your CrossPoint Reader
-2. Open any web browser (Chrome is recommended)
-3. Type the IP address shown on your device into the browser's address bar
-   - Example: `http://192.168.1.102/`
-4. Press Enter
-
-### From a Phone or Tablet
-
-1. Ensure your phone/tablet is connected to the **same WiFi network** as your CrossPoint Reader
-2. Open your mobile browser (Safari, Chrome, etc.)
-3. Type the IP address into the address bar
-   - Example: `http://192.168.1.102/`
-4. Tap Go
-
----
-
-## Step 5: Using the Web Interface
-
-### Home Page
-
-The home page displays:
-
-- Device status and version information
-- WiFi connection status
-- Current IP address
-- Available memory
-
-Navigation links:
-
-- **Home** - Returns to the status page
-- **File Manager** - Access file management features
-
-<img src="./images/wifi/webserver_homepage.png" width="600">
+The Home tab shows the reader's serial number, firmware version, Wi-Fi status,
+IP address, and free memory.
 
 ### File Manager
 
-Click **File Manager** to access file management features.
+The File Manager tab can:
 
-#### Browsing Files
+- Browse SD-card folders
+- Upload files by dragging them onto the page or choosing them, with a
+  **Retry All Failed Uploads** button if some fail
+- Optimize EPUB files before upload
+- Create folders
+- Download files, and preview images
+- Rename files
+- Move files into existing folders
+- Delete one or more selected files or empty folders
 
-- The file manager displays all files and folders on your SD card
-- **Folders** are highlighted in yellow and indicated with a 📁 icon
-- **EPUB Files** are highlighted in green and indicated with a 📗 icon
-- **All Other Files** are not highlighted and indicated with a 📄 icon
-- Click on a folder name to navigate into it
-- Use the breadcrumb navigation at the top to go back to parent folders
+Uploading a file with the same name as an existing one replaces it. When EPUB
+files are replaced, moved, renamed, or deleted through the web server, the
+matching book cache (saved page layout and cover data) is cleared so old
+information is not reused.
 
-<img src="./images/wifi/webserver_files.png" width="600">
+#### EPUB Optimization
 
-#### Uploading Files
+When uploading an EPUB, the upload dialog can optimize the file in the browser
+before sending it to the reader. This is useful for image-heavy books that are
+too large or memory-sensitive for the device.
 
-1. Click the **📤 Upload** button in the top-right corner
-2. Click **Choose File** and select a file from your device
-3. Click **Upload**
-4. A progress bar will show the upload status
-5. The page will automatically refresh when the upload is complete
+To use it, tick **Optimize EPUB** in the upload dialog. The default settings
+convert images for e-ink reading, limit them to the target device size, save them
+as JPEG at 85% quality, and apply basic EPUB repairs such as safer SVG handling.
 
-<img src="./images/wifi/webserver_upload.png" width="600">
+**Advanced Mode** (the arrow next to **Optimize EPUB**) lets you pick the target
+device, JPEG quality, image split or rotation handling, split overlap, whether to
+keep the cover in color, whether to rename the file from the book's title and
+author, and whether large EPUB sections are split into smaller reader sections.
 
-#### Creating Folders
+Optimization changes the EPUB file contents before upload. If you sync with
+**Document Matching** set to **Binary** (which identifies books by their file
+contents), an optimized copy counts as a different book. Use **Filename**
+matching to stay compatible. If optimization fails, the uploader sends the
+original file instead.
 
-1. Click the **📁 New Folder** button in the top-right corner
-2. Enter a folder name (must not contain characters \" * : < > ? / \\ | and must not be . or ..)
-3. Click **Create Folder**
+### Settings
 
-This is useful for organizing your library by genre, author, series or file type.
+The Settings tab shows many of the reader's settings in the browser. Change
+what you want, then press **Save Settings**. It also has sections for:
 
-#### Deleting Files and Folders
+- Status bars
+- Saved Wi-Fi networks
+- OPDS servers
 
-1. Click the **🗑️** (trash) icon next to any file or folder
-2. Confirm the deletion in the popup dialog
-3. Click **Delete** to permanently remove the item
+Passwords can be typed in when adding or editing entries, but saved passwords
+are never shown again.
 
-**Warning:** Deletion is permanent and cannot be undone!
+### Plugins
 
-**Note:** Folders must be empty before they can be deleted.
+Enabled browser plugins appear on **Settings** or **File Manager**, depending on
+the plugin. See [Plugins](./sd-plugins.md) for installation and sign-in help.
 
-#### Moving Files
+### Fonts
 
-1. Click the **📂** (folder) icon next to any file
-2. Enter a folder name or select one from the dropdown
-3. Click **Move** to relocate the file
+The Fonts tab lists installed SD-card font families and lets you upload new ones.
+Choose a folder holding one font family at a time. `.cpfont` files work on every
+reader. Static `.ttf` and `.otf` files (up to 2 MiB each) are accepted only on
+X4 Classic, X4 Pro, and Sticky; on other readers the page says so. The reader
+checks the family name, file names, and file contents before accepting an upload.
+See [SD Card Fonts](./sd-card-fonts.md) and [Scalable Fonts](./scalable-fonts.md).
 
-**Note:** Typing in a nonexistent folder name will result in the following error: "Failed to move: Destination not found"
-
-#### Renaming Files
-
-1. Click the **✏️** (pencil) icon next to any file
-2. Enter a file name (must not contain characters \" * : < > ? / \\ | and must not be . or ..)
-3. Click **Rename** to permanently rename the file
-
----
-
-## Command Line File Management
-
-For power users, you can manage files directly from your terminal using `curl` while the device is in File Upload mode. Detailed documentation can be found [here](./webserver-endpoints.md). 
+Installed fonts appear in **Settings > Reader > Font Options > Font Family**.
+If one is missing, leave and reopen Settings, or restart the reader.
 
 ## Security Notes
 
-- The web server runs on port 80 (standard HTTP)
-- **No authentication is required** - anyone on the same network can access the interface
-- The web server is only accessible while the WiFi screen shows "Connected"
-- The web server automatically stops when you exit the WiFi screen
-- For security, only use on trusted private networks
+- There is no password. Anyone on the same network can open the web interface
+  while it is running.
+- The server stops when you exit File Transfer or Calibre Wireless mode.
+- Hotspot mode creates an open network; disconnect when done.
 
----
+## Tips
 
-## Technical Details
-
-- **Supported WiFi:** 2.4GHz networks (802.11 b/g/n)
-- **Web Server Port:** 80 (HTTP)
-- **Maximum Upload Size:** Limited by available SD card space
-- **Browser Compatibility:** All modern browsers (Chrome, Firefox, Safari, Edge)
-
----
-
-## Tips and Best Practices
-
-1. **Organize with folders** - Create folders before uploading to keep your library organized
-2. **Check signal strength** - Stronger signals (`|||` or `||||`) provide faster, more reliable uploads
-3. **Upload multiple files** - You can select and upload multiple files at once; the manager will queue them and refresh when the batch is finished
-4. **Use descriptive names** - Name your folders clearly (e.g., "SciFi", "Mystery", "Non-Fiction")
-5. **Keep credentials saved** - Save your WiFi password for quick reconnection in the future
-6. **Exit when done** - Press **Back** to exit the WiFi screen and save battery
-
----
-
-## Exiting WiFi Mode
-
-When you're finished uploading files:
-
-1. Press the **Back** button on your CrossPoint Reader
-2. The web server will automatically stop
-3. WiFi will disconnect to conserve battery
-4. You'll return to the previous screen
-
-Your uploaded files will be immediately available in the file browser!
-
----
-
-## Related Documentation
-
-- [User Guide](../USER_GUIDE.md) - General device operation
-- [Troubleshooting](./troubleshooting.md) - Troubleshooting
-- [README](../README.md) - Project overview and features
+1. Use **Create Hotspot** when no trusted network is available.
+2. Prefer `crosspoint.local` when it works, but keep the displayed IP address as a fallback.
+3. Move closer to the router if upload progress stalls in **Join a Network** mode.
+4. Upload custom fonts through the Fonts tab or copy them to `/.fonts/` or `/fonts/` on the SD card.
+5. Exit File Transfer mode when finished to conserve battery.

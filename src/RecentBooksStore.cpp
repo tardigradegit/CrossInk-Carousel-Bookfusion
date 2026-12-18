@@ -3,82 +3,172 @@
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
-#include <JsonSettingsIO.h>
 #include <Logging.h>
 #include <Serialization.h>
 #include <Xtc.h>
 
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace {
 constexpr uint8_t RECENT_BOOKS_FILE_VERSION = 3;
 constexpr char RECENT_BOOKS_FILE_BIN[] = "/.crosspoint/recent.bin";
-constexpr char RECENT_BOOKS_FILE_JSON[] = "/.crosspoint/recent.json";
 constexpr char RECENT_BOOKS_FILE_BAK[] = "/.crosspoint/recent.bin.bak";
-constexpr int MAX_RECENT_BOOKS = 18;
+
+void refreshEpubCoverPath(RecentBook& book) {
+  if (!book.coverBmpPath.empty() && FsHelpers::hasEpubExtension(book.path)) {
+    // Artwork references are disposable; history and the book path stay intact.
+    book.coverBmpPath = Epub(book.path, "/.crosspoint").getThumbBmpPath();
+  }
+}
 }  // namespace
 
-RecentBooksStore RecentBooksStore::instance;
+void RecentBooksStore::toJson(JsonDocument& doc) const {
+  JsonArray arr = doc["books"].to<JsonArray>();
+  for (const auto& book : recentBooks) {
+    JsonObject obj = arr.add<JsonObject>();
+    obj["path"] = book.path;
+    obj["title"] = book.title;
+    obj["author"] = book.author;
+    obj["coverBmpPath"] = book.coverBmpPath;
+    obj["coverState"] = static_cast<uint8_t>(book.coverState);
+  }
+}
 
-void RecentBooksStore::addBook(const std::string& path, const std::string& title, const std::string& author,
-                               const std::string& coverBmpPath) {
-  addOrUpdateBook(path, title, author, coverBmpPath);
+bool RecentBooksStore::fromJson(JsonVariantConst doc) {
+  // Tolerate a missing/invalid 'books' key (treat as empty list); only a
+  // JSON parse error is fatal. A null JsonArray iterates zero times.
+  recentBooks.clear();
+  JsonArrayConst arr = doc["books"].as<JsonArrayConst>();
+  recentBooks.reserve(std::min(arr.size(), static_cast<size_t>(MAX_RECENT_BOOKS)));
+  for (JsonObjectConst obj : arr) {
+    if (recentBooks.size() >= static_cast<size_t>(MAX_RECENT_BOOKS)) break;
+    RecentBook book;
+    book.path = obj["path"] | "";
+    book.title = obj["title"] | "";
+    book.author = obj["author"] | "";
+    book.coverBmpPath = obj["coverBmpPath"] | "";
+    const int storedCoverState = obj["coverState"] | 0;
+    if (storedCoverState == static_cast<int>(RecentBook::CoverState::Missing)) {
+      book.coverState = RecentBook::CoverState::Missing;
+    }
+    refreshEpubCoverPath(book);
+    recentBooks.push_back(book);
+  }
+
+  return true;
+}
+
+bool RecentBooksStore::saveToFile() const {
+  std::lock_guard<std::mutex> lock(storeMutex);
+  JsonDocument doc;
+  toJson(doc);
+  return PersistableStoreBase::writeDocToFileAtomically(getFilePath(), doc);
 }
 
 void RecentBooksStore::addOrUpdateBook(const std::string& path, const std::string& title, const std::string& author,
-                                       const std::string& coverBmpPath) {
+                                       const std::string& coverBmpPath, const RecentBook::CoverState coverState) {
+  ensureLoaded();
+
+  // No-op write suppression adapted from Sichroteph/YACP commit
+  // 20af8aee8d3e1d560456753b08d1f52e5488621f (MIT), preserving CrossInk's
+  // cover-state metadata.
+  bool changed = pruneMissing();
+
+  // Remove existing entry if present
   auto it =
       std::find_if(recentBooks.begin(), recentBooks.end(), [&](const RecentBook& book) { return book.path == path; });
   if (it != recentBooks.end()) {
+    changed = changed || it->title != title || it->author != author || it->coverBmpPath != coverBmpPath ||
+              it->coverState != coverState;
     it->title = title;
     it->author = author;
     it->coverBmpPath = coverBmpPath;
+    it->coverState = coverState;
     if (it != recentBooks.begin()) {
       RecentBook book = std::move(*it);
       recentBooks.erase(it);
       recentBooks.insert(recentBooks.begin(), std::move(book));
+      changed = true;
     }
   } else {
-    recentBooks.insert(recentBooks.begin(), {path, title, author, coverBmpPath});
+    recentBooks.insert(recentBooks.begin(), {path, title, author, coverBmpPath, coverState});
+    changed = true;
     if (recentBooks.size() > MAX_RECENT_BOOKS) {
       recentBooks.resize(MAX_RECENT_BOOKS);
     }
   }
-  saveToFile();
+  if (changed) saveToFile();
 }
 
 bool RecentBooksStore::updateBook(const std::string& path, const std::string& title, const std::string& author,
-                                  const std::string& coverBmpPath) {
+                                  const std::string& coverBmpPath, const RecentBook::CoverState coverState) {
+  ensureLoaded();
+
   auto it =
       std::find_if(recentBooks.begin(), recentBooks.end(), [&](const RecentBook& book) { return book.path == path; });
   if (it == recentBooks.end()) {
     return false;
   }
   RecentBook& book = *it;
+  if (book.title == title && book.author == author && book.coverBmpPath == coverBmpPath &&
+      book.coverState == coverState) {
+    return true;
+  }
   book.title = title;
   book.author = author;
   book.coverBmpPath = coverBmpPath;
+  book.coverState = coverState;
   saveToFile();
   return true;
 }
 
-void RecentBooksStore::updatePath(const std::string& oldPath, const std::string& newPath,
+bool RecentBooksStore::removeByPath(const std::string& path) {
+  ensureLoaded();
+
+  auto it =
+      std::find_if(recentBooks.begin(), recentBooks.end(), [&](const RecentBook& book) { return book.path == path; });
+  if (it == recentBooks.end()) {
+    return false;
+  }
+  recentBooks.erase(it);
+  if (!saveToFile()) {
+    LOG_ERR("RBS", "Failed to persist removal of recent book: %s", path.c_str());
+  }
+  return true;
+}
+
+bool RecentBooksStore::updatePath(const std::string& oldPath, const std::string& newPath,
                                   const std::string& oldCachePath, const std::string& newCachePath) {
+  ensureLoaded();
+
   auto it = std::find_if(recentBooks.begin(), recentBooks.end(),
                          [&](const RecentBook& book) { return book.path == oldPath; });
   if (it == recentBooks.end()) {
-    return;
+    return true;
   }
+  const RecentBook original = *it;
   it->path = newPath;
   if (!oldCachePath.empty() && !it->coverBmpPath.empty() && it->coverBmpPath.rfind(oldCachePath, 0) == 0) {
     it->coverBmpPath = newCachePath + it->coverBmpPath.substr(oldCachePath.size());
   }
-  saveToFile();
+  if (!saveToFile()) {
+    *it = original;
+    LOG_ERR("RBS", "Failed to persist recent book path update: %s -> %s", oldPath.c_str(), newPath.c_str());
+    return false;
+  }
+  return true;
 }
 
-bool RecentBooksStore::saveToFile() const {
-  Storage.mkdir("/.crosspoint");
-  return JsonSettingsIO::saveRecentBooks(*this, RECENT_BOOKS_FILE_JSON);
+bool RecentBooksStore::isMissing(const RecentBook& book) { return !Storage.exists(book.path.c_str()); }
+
+bool RecentBooksStore::pruneMissing() {
+  ensureLoaded();
+
+  const size_t before = recentBooks.size();
+  recentBooks.erase(std::remove_if(recentBooks.begin(), recentBooks.end(), &isMissing), recentBooks.end());
+  return recentBooks.size() != before;
 }
 
 RecentBook RecentBooksStore::getDataFromBook(std::string path) const {
@@ -88,14 +178,12 @@ RecentBook RecentBooksStore::getDataFromBook(std::string path) const {
     lastBookFileName = path.substr(lastSlash + 1);
   }
 
-  LOG_DBG("RBS", "Loading recent book: %s", path.c_str());
-
   // If epub, try to load the metadata for title/author and cover.
   // Use buildIfMissing=false to avoid heavy epub loading on boot; getTitle()/getAuthor() may be
   // blank until the book is opened, and entries with missing title are omitted from recent list.
   if (FsHelpers::hasEpubExtension(lastBookFileName)) {
     Epub epub(path, "/.crosspoint");
-    epub.load(false, true);
+    epub.load(false, true, Epub::XLocationLoadMode::Skip);
     return RecentBook{path, epub.getTitle(), epub.getAuthor(), epub.getThumbBmpPath()};
   } else if (FsHelpers::hasXtcExtension(lastBookFileName)) {
     // Handle XTC file
@@ -110,15 +198,13 @@ RecentBook RecentBooksStore::getDataFromBook(std::string path) const {
 }
 
 bool RecentBooksStore::loadFromFile() {
-  // Try JSON first
-  if (Storage.exists(RECENT_BOOKS_FILE_JSON)) {
-    String json = Storage.readFile(RECENT_BOOKS_FILE_JSON);
-    if (!json.isEmpty()) {
-      return JsonSettingsIO::loadRecentBooks(*this, json.c_str());
-    }
+  if (PersistableStore<RecentBooksStore>::loadFromFile()) {
+    return true;
+  }
+  if (hasStoreFile(getFilePath())) {
+    return false;
   }
 
-  // Fall back to binary migration
   if (Storage.exists(RECENT_BOOKS_FILE_BIN)) {
     if (loadFromBinaryFile()) {
       saveToFile();
@@ -132,7 +218,7 @@ bool RecentBooksStore::loadFromFile() {
 }
 
 bool RecentBooksStore::loadFromBinaryFile() {
-  FsFile inputFile;
+  HalFile inputFile;
   if (!Storage.openFileForRead("RBS", RECENT_BOOKS_FILE_BIN, inputFile)) {
     return false;
   }
@@ -161,7 +247,7 @@ bool RecentBooksStore::loadFromBinaryFile() {
         recentBooks.push_back(book);
       }
     }
-  } else if (version == 3) {
+  } else if (version == RECENT_BOOKS_FILE_VERSION) {
     uint8_t count;
     serialization::readPod(inputFile, count);
 
@@ -182,7 +268,9 @@ bool RecentBooksStore::loadFromBinaryFile() {
         continue;
       }
 
-      recentBooks.push_back({path, title, author, coverBmpPath});
+      RecentBook book{path, title, author, coverBmpPath};
+      refreshEpubCoverPath(book);
+      recentBooks.push_back(std::move(book));
     }
 
     if (omitted > 0) {
@@ -194,6 +282,5 @@ bool RecentBooksStore::loadFromBinaryFile() {
     return false;
   }
 
-  LOG_DBG("RBS", "Recent books loaded from binary file (%d entries)", static_cast<int>(recentBooks.size()));
   return true;
 }

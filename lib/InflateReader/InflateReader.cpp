@@ -1,78 +1,43 @@
 #include "InflateReader.h"
 
 #include <cstring>
-#include <type_traits>
-
-namespace {
-constexpr size_t INFLATE_DICT_SIZE = 32768;
+void InflateReader::init() {
+  memset(&decomp, 0, sizeof(decomp));
+  uzlib_uncompress_init(&decomp, nullptr, 0);
 }
 
-// Guarantee the cast pattern in the header comment is valid.
-static_assert(std::is_standard_layout<InflateReader>::value,
-              "InflateReader must be standard-layout for the uzlib callback cast to work");
-
-InflateReader::~InflateReader() { deinit(); }
-
-bool InflateReader::init(const bool streaming) {
-  deinit();  // free any previously allocated ring buffer and reset state
-
-  if (streaming) {
-    ringBuffer = static_cast<uint8_t*>(malloc(INFLATE_DICT_SIZE));
-    if (!ringBuffer) return false;
-    memset(ringBuffer, 0, INFLATE_DICT_SIZE);
+bool InflateReader::initWithSegments(uint8_t* const (&segments)[RING_SEGMENTS]) {
+  init();
+  static_assert(RING_SEGMENTS <= UZLIB_DICT_MAX_SEGS);
+  for (auto* segment : segments) {
+    if (!segment) return false;
+    memset(segment, 0, RING_SEGMENT_BYTES);
   }
-
-  uzlib_uncompress_init(&decomp, ringBuffer, ringBuffer ? INFLATE_DICT_SIZE : 0);
+  uzlib_uncompress_init_segmented(&decomp, segments, RING_SEGMENTS, 13);
   return true;
 }
 
-void InflateReader::deinit() {
-  if (ringBuffer) {
-    free(ringBuffer);
-    ringBuffer = nullptr;
-  }
-  memset(&decomp, 0, sizeof(decomp));
-}
+void InflateReader::setReadCallback(int (*cb)(uzlib_uncomp*)) { decomp.source_read_cb = cb; }
 
 void InflateReader::setSource(const uint8_t* src, size_t len) {
   decomp.source = src;
   decomp.source_limit = src + len;
 }
 
-void InflateReader::setReadCallback(int (*cb)(struct uzlib_uncomp*)) { decomp.source_read_cb = cb; }
-
-void InflateReader::skipZlibHeader() {
-  uzlib_get_byte(&decomp);
-  uzlib_get_byte(&decomp);
-}
-
 bool InflateReader::read(uint8_t* dest, size_t len) {
-  if (!ringBuffer) {
-    // One-shot mode: back-references use absolute offset from dest_start.
-    // Valid only when read() is called once with the full output buffer.
-    decomp.dest_start = dest;
-  }
+  if (decomp.dict_size == 0) decomp.dest_start = dest;
   decomp.dest = dest;
   decomp.dest_limit = dest + len;
 
   const int res = uzlib_uncompress(&decomp);
-  if (res < 0) return false;
+  if (res < 0 || decomp.eof) return false;
   return decomp.dest == decomp.dest_limit;
 }
 
-InflateStatus InflateReader::readAtMost(uint8_t* dest, size_t maxLen, size_t* produced) {
-  if (!ringBuffer) {
-    // One-shot mode: back-references use absolute offset from dest_start.
-    // Valid only when readAtMost() is called once with the full output buffer.
-    decomp.dest_start = dest;
-  }
+bool InflateReader::readExact(uint8_t* dest, size_t len) {
+  if (decomp.dict_size == 0) decomp.dest_start = dest;
   decomp.dest = dest;
-  decomp.dest_limit = dest + maxLen;
-
-  const int res = uzlib_uncompress(&decomp);
-  *produced = static_cast<size_t>(decomp.dest - dest);
-
-  if (res == TINF_DONE) return InflateStatus::Done;
-  if (res < 0) return InflateStatus::Error;
-  return InflateStatus::Ok;
+  decomp.dest_limit = dest + len + 1;
+  const int result = uzlib_uncompress(&decomp);
+  return result == TINF_DONE && !decomp.eof && decomp.dest == dest + len && decomp.source == decomp.source_limit;
 }

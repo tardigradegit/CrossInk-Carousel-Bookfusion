@@ -1,12 +1,12 @@
 name: Bug Report
 description: Report an issue or unexpected behavior
 title: "Short, descriptive title of the issue"
-labels: ["bug", "triage"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report this bug! Please fill out the details below.
+        Thanks for taking the time to report this bug! Please fill out the details below. If you have a feature request, please use the [Discussions](https://github.com/uxjulia/CrossInk/discussions/categories/ideas) feature so that issues focuses only on immediate bugs.
 
   - type: dropdown
     id: device-type
@@ -14,9 +14,14 @@ body:
       label: Device
       description: Which device is this affecting?
       options:
+        - "--- Select ---"
         - X4
         - X3
-        - Both
+        - X4 Pro
+        - X4 Classic
+        - Seeed Sticky
+        - Eego A4/A4 Lite
+        - BOOX Picco
     validations:
       required: true
 
@@ -30,14 +35,16 @@ body:
       required: true
 
   - type: dropdown
-    id: build-variant
+    id: epub-state
     attributes:
-      label: Build Variant
-      description: What build variant are you using? (e.g., tiny, xlarge, no_emoji)
+      label: EPUB Optimization
+      description: Is your EPUB optimized?
       options:
-        - tiny
-        - xlarge
-        - no_emoji
+        - "--- Select ---"
+        - No / Not Applicable
+        - Yes, using the built-in web transfer EPUB optimizer
+        - Yes, using a different EPUB optimizer
+        - What is an EPUB optimizer?
     validations:
       required: true
 
@@ -47,6 +54,7 @@ body:
       label: Cache State
       description: Have you attempted to clear any cached data?
       options:
+        - "--- Select ---"
         - No / Not Applicable
         - Yes, book cache (Reader menu > Delete Book Cache)
         - Yes, reading cache (Settings > System > Clear Reading Cache)
@@ -60,7 +68,6 @@ body:
     attributes:
       label: Describe the Bug
       description: A clear and concise description of what the bug is.
-      placeholder:
     validations:
       required: true
 
@@ -81,6 +88,19 @@ body:
     attributes:
       label: Expected Behavior
       description: A clear and concise description of what you expected to happen.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: epub-attachment
+    attributes:
+      label: File Provided
+      description: If your issue is related to a specific file (EPUB, XTC, etc.), please make sure to attach the exact file in this ticket or email it to julia@uxj.io and reference your issue number. **_EPUBs and XTC files need to be zipped to be attached._**
+      options:
+        - "--- Select ---"
+        - Not Applicable
+        - I've attached it
+        - I've emailed it
     validations:
       required: true
 

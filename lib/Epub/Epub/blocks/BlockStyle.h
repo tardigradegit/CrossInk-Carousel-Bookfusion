@@ -15,7 +15,16 @@ struct BlockStyle {
   // the remaining space into a single gap.
   static constexpr float MAX_HORIZONTAL_INSET_EM = 2.0f;
 
+  // Zero keeps the reader font. Scale is layout-only Q8 relative to the
+  // user's body size; cached lines retain only the resolved size and height.
+  uint16_t fontScale = 256;
+  uint8_t fontSize = 0;
+  uint16_t lineHeight = 0;
+  int16_t ruledTextOffset = 0;
+
   CssTextAlign alignment = CssTextAlign::Justify;
+  // Layout-only source alignment, kept separately from the reader prose override.
+  CssTextAlign publisherAlignment = CssTextAlign::None;
 
   // Spacing (in pixels)
   int16_t marginTop = 0;
@@ -29,6 +38,10 @@ struct BlockStyle {
   int16_t textIndent = 0;
   bool textIndentDefined = false;  // true if text-indent was explicitly set in CSS
   bool textAlignDefined = false;   // true if text-align was explicitly set in CSS
+  bool isRtl = false;              // true if resolved direction is RTL
+  bool directionDefined = false;   // true if direction was explicitly set in CSS/HTML
+  bool pageBreakBefore = false;
+  bool pageBreakAfter = false;
   // Set when this block was created by a <br> element. Used by startNewTextBlock to inject
   // a full line-height gap when the <br> block stays empty (section-break use case).
   // NOT propagated through getCombinedBlockStyle so it can't leak into sibling blocks.
@@ -46,6 +59,14 @@ struct BlockStyle {
     BlockStyle result = *this;
     result.marginBottom = 0;
     result.paddingBottom = 0;
+    return result;
+  }
+
+  // Return a copy with top margins/padding zeroed out.
+  [[nodiscard]] BlockStyle withoutTop() const {
+    BlockStyle result = *this;
+    result.marginTop = 0;
+    result.paddingTop = 0;
     return result;
   }
 
@@ -77,6 +98,9 @@ struct BlockStyle {
         result.textIndent = textIndent;
         result.textIndentDefined = true;
       }
+      if (child.publisherAlignment == CssTextAlign::None) {
+        result.publisherAlignment = publisherAlignment;
+      }
       if (!child.textAlignDefined && textAlignDefined) {
         result.alignment = alignment;
         result.textAlignDefined = true;
@@ -89,6 +113,12 @@ struct BlockStyle {
     }
     // fromBrElement is consumed by startNewTextBlock and should not leak through ancestor style merging.
     result.fromBrElement = false;
+
+    // Direction is inherited independently of the horizontal/vertical box model.
+    if (!child.directionDefined && directionDefined) {
+      result.isRtl = isRtl;
+      result.directionDefined = true;
+    }
     return result;
   }
 
@@ -112,17 +142,28 @@ struct BlockStyle {
     blockStyle.paddingRight = std::min(cssStyle.paddingRight.toPixelsInt16(emSize, vw), maxHorizontalInsetPx);
 
     // For textIndent: if it's a percentage we can't resolve (no viewport width),
-    // leave textIndentDefined=false so the EmSpace fallback in applyParagraphIndent() is used
+    // leave textIndentDefined=false so the space-width fallback in resolveFirstLineIndent() is used
     if (cssStyle.hasTextIndent() && cssStyle.textIndent.isResolvable(vw)) {
       blockStyle.textIndent = cssStyle.textIndent.toPixelsInt16(emSize, vw);
       blockStyle.textIndentDefined = true;
     }
     blockStyle.textAlignDefined = cssStyle.hasTextAlign();
+    if (blockStyle.textAlignDefined) blockStyle.publisherAlignment = cssStyle.textAlign;
     // User setting overrides CSS, unless "Book's Style" alignment setting is selected
     if (paragraphAlignment == CssTextAlign::None) {
       blockStyle.alignment = blockStyle.textAlignDefined ? cssStyle.textAlign : CssTextAlign::Justify;
     } else {
       blockStyle.alignment = paragraphAlignment;
+    }
+    if (cssStyle.hasDirection()) {
+      blockStyle.isRtl = cssStyle.direction == CssTextDirection::Rtl;
+      blockStyle.directionDefined = true;
+    }
+    if (cssStyle.hasPageBreakBefore()) {
+      blockStyle.pageBreakBefore = cssStyle.pageBreakBefore;
+    }
+    if (cssStyle.hasPageBreakAfter()) {
+      blockStyle.pageBreakAfter = cssStyle.pageBreakAfter;
     }
     return blockStyle;
   }

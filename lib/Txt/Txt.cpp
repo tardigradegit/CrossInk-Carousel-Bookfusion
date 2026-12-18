@@ -21,7 +21,7 @@ bool Txt::load() {
     return false;
   }
 
-  FsFile file;
+  HalFile file;
   if (!Storage.openFileForRead("TXT", filepath, file)) {
     LOG_ERR("TXT", "Failed to open file: %s", filepath.c_str());
     return false;
@@ -31,7 +31,6 @@ bool Txt::load() {
   file.close();
 
   loaded = true;
-  LOG_DBG("TXT", "Loaded TXT file: %s (%zu bytes)", filepath.c_str(), fileSize);
   return true;
 }
 
@@ -42,7 +41,7 @@ std::string Txt::getTitle() const {
 
   // Remove .txt extension
   if (FsHelpers::hasTxtExtension(filename)) {
-    filename = filename.substr(0, filename.length() - 4);
+    filename.resize(filename.length() - 4);
   }
 
   return filename;
@@ -75,7 +74,6 @@ std::string Txt::findCoverImage() const {
   for (const auto& ext : extensions) {
     std::string coverPath = folder + "/" + baseName + ext;
     if (Storage.exists(coverPath.c_str())) {
-      LOG_DBG("TXT", "Found matching cover image: %s", coverPath.c_str());
       return coverPath;
     }
   }
@@ -86,7 +84,6 @@ std::string Txt::findCoverImage() const {
     for (const auto& ext : extensions) {
       std::string coverPath = folder + "/" + std::string(name) + ext;
       if (Storage.exists(coverPath.c_str())) {
-        LOG_DBG("TXT", "Found fallback cover image: %s", coverPath.c_str());
         return coverPath;
       }
     }
@@ -95,17 +92,28 @@ std::string Txt::findCoverImage() const {
   return "";
 }
 
-std::string Txt::getCoverBmpPath() const { return cachePath + "/cover.bmp"; }
+std::string Txt::getCoverBmpPath(ImageToneProfile toneProfile, bool* sourceBitmap) const {
+  if (sourceBitmap) *sourceBitmap = false;
+  if (toneProfile == ImageToneProfile::PiccoCover) {
+    // A copied sidecar still needs tone conversion. A JPEG-derived cache already has it.
+    auto sourcePath = piccoSourceCoverPath();
+    if (Storage.exists(sourcePath.c_str())) {
+      if (sourceBitmap) *sourceBitmap = true;
+      return sourcePath;
+    }
+  }
+  return cachePath + "/cover" + coverToneSuffix(toneProfile) + ".bmp";
+}
 
-bool Txt::generateCoverBmp() const {
+bool Txt::generateCoverBmp(ImageToneProfile toneProfile) const {
   // Already generated, return true
-  if (Storage.exists(getCoverBmpPath().c_str())) {
+  std::string destination = getCoverBmpPath(toneProfile);
+  if (Storage.exists(destination.c_str())) {
     return true;
   }
 
   std::string coverImagePath = findCoverImage();
   if (coverImagePath.empty()) {
-    LOG_DBG("TXT", "No cover image found for TXT file");
     return false;
   }
 
@@ -113,39 +121,47 @@ bool Txt::generateCoverBmp() const {
   setupCacheDir();
 
   if (FsHelpers::hasBmpExtension(coverImagePath)) {
+    if (toneProfile == ImageToneProfile::PiccoCover) destination = piccoSourceCoverPath();
     // Copy BMP file to cache
-    LOG_DBG("TXT", "Copying BMP cover image to cache");
-    FsFile src, dst;
+    HalFile src, dst;
     if (!Storage.openFileForRead("TXT", coverImagePath, src)) {
       return false;
     }
-    if (!Storage.openFileForWrite("TXT", getCoverBmpPath(), dst)) {
+    if (!Storage.openFileForWrite("TXT", destination, dst)) {
+      src.close();
       return false;
     }
-    uint8_t buffer[1024];
+    uint8_t buffer[256];
+    bool success = true;
     while (src.available()) {
-      size_t bytesRead = src.read(buffer, sizeof(buffer));
-      dst.write(buffer, bytesRead);
+      const int bytesRead = src.read(buffer, sizeof(buffer));
+      if (bytesRead <= 0 || dst.write(buffer, bytesRead) != static_cast<size_t>(bytesRead)) {
+        LOG_ERR("TXT", "Failed to copy BMP cover");
+        success = false;
+        break;
+      }
     }
-    LOG_DBG("TXT", "Copied BMP cover to cache");
-    return true;
+    src.close();
+    dst.close();
+    if (!success) Storage.remove(destination.c_str());
+    return success;
   } else if (FsHelpers::hasJpgExtension(coverImagePath)) {
     // Convert JPG/JPEG to BMP (same approach as Epub)
-    LOG_DBG("TXT", "Generating BMP from JPG cover image");
-    FsFile coverJpg, coverBmp;
+    HalFile coverJpg, coverBmp;
     if (!Storage.openFileForRead("TXT", coverImagePath, coverJpg)) {
       return false;
     }
-    if (!Storage.openFileForWrite("TXT", getCoverBmpPath(), coverBmp)) {
+    if (!Storage.openFileForWrite("TXT", destination, coverBmp)) {
+      coverJpg.close();
       return false;
     }
-    const bool success = JpegToBmpConverter::jpegFileToBmpStream(coverJpg, coverBmp);
+    const bool success = JpegToBmpConverter::jpegFileToBmpStream(coverJpg, coverBmp, true, toneProfile);
 
+    coverJpg.close();
+    coverBmp.close();
     if (!success) {
       LOG_ERR("TXT", "Failed to generate BMP from JPG cover image");
-      Storage.remove(getCoverBmpPath().c_str());
-    } else {
-      LOG_DBG("TXT", "Generated BMP from JPG cover image");
+      Storage.remove(destination.c_str());
     }
     return success;
   }
@@ -155,12 +171,25 @@ bool Txt::generateCoverBmp() const {
   return false;
 }
 
+bool Txt::clearCache() const {
+  if (!Storage.exists(cachePath.c_str())) {
+    return true;
+  }
+
+  if (!Storage.removeDir(cachePath.c_str())) {
+    LOG_ERR("TXT", "Failed to clear cache");
+    return false;
+  }
+
+  return true;
+}
+
 bool Txt::readContent(uint8_t* buffer, size_t offset, size_t length) const {
   if (!loaded) {
     return false;
   }
 
-  FsFile file;
+  HalFile file;
   if (!Storage.openFileForRead("TXT", filepath, file)) {
     return false;
   }

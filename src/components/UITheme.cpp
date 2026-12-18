@@ -1,81 +1,84 @@
+#include "components/themes/lyra/LyraFlowTheme.h"
 #include "UITheme.h"
 
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalClock.h>
 #include <HalGPIO.h>
+#include <HalScreenCalibration.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
+#include "DeviceCapabilities.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "components/themes/BaseTheme.h"
+#include "components/themes/dashboard/DashboardTheme.h"
 #include "components/themes/lyra/Lyra3CoversTheme.h"
-#include "components/themes/lyra/LyraFlowTheme.h"
+#include "components/themes/lyra/LyraCarouselTheme.h"
 #include "components/themes/lyra/LyraTheme.h"
 #include "components/themes/minimal/MinimalTheme.h"
 #include "components/themes/roundedraff/RoundedRaffTheme.h"
+#include "fontIds.h"
 
 namespace {
-constexpr int SKIP_PAGE_MS = 700;
 constexpr char kWidthPlaceholder[] = "[WIDTH]";
 constexpr char kHeightPlaceholder[] = "[HEIGHT]";
 constexpr size_t kWidthPlaceholderLength = sizeof(kWidthPlaceholder) - 1;
 constexpr size_t kHeightPlaceholderLength = sizeof(kHeightPlaceholder) - 1;
 
-// Returns the first existing `thumb_*.bmp` (or `cover.bmp`) in the book's
-// cache directory, or an empty string if none are usable. Used as a last
-// resort when neither the exact-dimensions thumb nor the legacy height-only
-// thumb exists — picking up a stale thumb from an earlier firmware version
-// is strictly better than the solid-black silhouette we'd otherwise draw.
-//
-// `exactPath` is the WxH thumb path we just confirmed doesn't exist; we
-// derive the cache directory from it and scan that directory only — never
-// the whole `.crosspoint/` tree, which would be O(books × files).
-std::string findFallbackThumbInCacheDir(const std::string& exactPath) {
-  const size_t lastSlash = exactPath.find_last_of('/');
-  if (lastSlash == std::string::npos || lastSlash == 0) return "";
-  const std::string cacheDir = exactPath.substr(0, lastSlash);
-  if (!Storage.exists(cacheDir.c_str())) return "";
-
-  // Prefer cover.bmp first if present — it's the full 2-bit cover the reader
-  // generates on first open, so it always reflects the current book even if
-  // every thumb_*.bmp on disk is from an older firmware's size scheme.
-  const std::string coverFallback = cacheDir + "/cover.bmp";
-  if (Storage.exists(coverFallback.c_str())) return coverFallback;
-
-  // Otherwise scan for any thumb_*.bmp. Don't pick a specific dimension —
-  // the renderer will scale whatever it finds. We just want SOMETHING valid.
-  auto dir = Storage.open(cacheDir.c_str());
-  if (!dir || !dir.isDirectory()) {
-    if (dir) dir.close();
-    return "";
+int displayStatusBarHeightIncrease(const uint8_t textSize) {
+  // Built-in Inter advances are 20/25/30px. Enlarged lanes add the same 4px
+  // padding as reader lanes, compared with the existing 19px Small lane.
+  // Keep metric consumers independent of renderer initialization and reader size.
+  switch (textSize) {
+    case 1:
+      return 25 + 4 - 19;
+    case 2:
+      return 30 + 4 - 19;
+    default:
+      return 0;
   }
-  std::string found;
-  char name[64];
-  for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
-    file.getName(name, sizeof(name));
-    const std::string entryName(name);
-    file.close();
-    // Match `thumb_*.bmp` only — skip `.cover.jpg`/`.cover.png` temp files,
-    // book.bin, css_rules.cache, progress.bin, etc.
-    if (entryName.rfind("thumb_", 0) == 0 && entryName.size() > 4 &&
-        entryName.compare(entryName.size() - 4, 4, ".bmp") == 0) {
-      found = cacheDir + "/" + entryName;
-      break;
-    }
+}
+
+int drawCenteredTextLines(const GfxRenderer& renderer, const Rect screen, const int fontId, int y,
+                          const std::vector<std::string>& lines, const bool black, const EpdFontFamily::Style style,
+                          const int lineSpacing) {
+  if (lines.empty()) return 0;
+
+  const int lineHeight = renderer.getLineHeight(fontId);
+  for (const auto& line : lines) {
+    UITheme::drawCenteredText(renderer, screen, fontId, y, line.c_str(), black, style);
+    y += lineHeight + lineSpacing;
   }
-  dir.close();
-  return found;
+  return lineHeight * static_cast<int>(lines.size()) + lineSpacing * (static_cast<int>(lines.size()) - 1);
+}
+
+std::string addBmpSuffix(const std::string& path, const char* suffix) {
+  const size_t extPos = path.rfind(".bmp");
+  if (extPos == std::string::npos) {
+    return path + suffix;
+  }
+  std::string suffixedPath = path;
+  suffixedPath.insert(extPos, suffix);
+  return suffixedPath;
 }
 }  // namespace
 
 UITheme UITheme::instance;
 
-UITheme::UITheme() {
-  auto themeType = static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme);
-  setTheme(themeType);
+UITheme::UITheme() : currentMetrics(&LyraMetrics::values), currentTheme(std::make_unique<LyraTheme>()) {
+  // Static construction must not log or depend on cross-TU serial initialization;
+  // main.cpp reloads the saved theme after setup.
+  rebuildMetricVariants();
 }
 
 void UITheme::reload() {
@@ -83,73 +86,160 @@ void UITheme::reload() {
   setTheme(themeType);
 }
 
+bool UITheme::supportsCoverGrid() {
+#if defined(SIMULATOR)
+  return
+#if defined(SIMULATOR_DEVICE_STICKY) || defined(SIMULATOR_DEVICE_X4_PRO) || defined(SIMULATOR_DEVICE_X4_CLASSIC)
+      true;
+#else
+      false;
+#endif
+#else
+  return psramHeapAvailable();
+#endif
+}
+
+bool UITheme::hasCoverGridHome() {
+  return SETTINGS.uiTheme == CrossPointSettings::UI_THEME::COVER_GRID && supportsCoverGrid();
+}
+
 void UITheme::setTheme(CrossPointSettings::UI_THEME type) {
+  if (type == CrossPointSettings::UI_THEME::COVER_GRID && !supportsCoverGrid()) {
+    type = CrossPointSettings::UI_THEME::LYRA;
+  }
   switch (type) {
     case CrossPointSettings::UI_THEME::CLASSIC:
       LOG_DBG("UI", "Using Classic theme");
       currentTheme = std::make_unique<BaseTheme>();
-      currentMetrics = BaseMetrics::values;
+      currentMetrics = &BaseMetrics::values;
       break;
+    case CrossPointSettings::UI_THEME::COVER_GRID:
     case CrossPointSettings::UI_THEME::LYRA:
       LOG_DBG("UI", "Using Lyra theme");
       currentTheme = std::make_unique<LyraTheme>();
-      currentMetrics = LyraMetrics::values;
+      currentMetrics = &LyraMetrics::values;
       break;
     case CrossPointSettings::UI_THEME::ROUNDEDRAFF:
       LOG_DBG("UI", "Using RoundedRaff theme");
       currentTheme = std::make_unique<RoundedRaffTheme>();
-      currentMetrics = RoundedRaffMetrics::values;
+      currentMetrics = &RoundedRaffMetrics::values;
       break;
     case CrossPointSettings::UI_THEME::LYRA_3_COVERS:
       LOG_DBG("UI", "Using Lyra 3 Covers theme");
       currentTheme = std::make_unique<Lyra3CoversTheme>();
-      currentMetrics = Lyra3CoversMetrics::values;
+      currentMetrics = &Lyra3CoversMetrics::values;
+      break;
+    case CrossPointSettings::UI_THEME::LYRA_CAROUSEL:
+      LOG_DBG("UI", "Using Lyra Carousel theme");
+      currentTheme = std::make_unique<LyraCarouselTheme>();
+      currentMetrics = &LyraCarouselMetrics::values;
       break;
     case CrossPointSettings::UI_THEME::LYRA_FLOW:
-      LOG_DBG("UI", "Using Lyra Flow theme");
       currentTheme = std::make_unique<LyraFlowTheme>();
-      currentMetrics = LyraFlowMetrics::values;
+      currentMetrics = &LyraFlowMetrics::values;
       break;
     case CrossPointSettings::UI_THEME::MINIMAL:
       LOG_DBG("UI", "Using Minimal theme");
       currentTheme = std::make_unique<MinimalTheme>();
-      currentMetrics = MinimalMetrics::values;
+      currentMetrics = &MinimalMetrics::values;
       break;
-    case CrossPointSettings::UI_THEME::LYRA_CAROUSEL:
+    case CrossPointSettings::UI_THEME::DASHBOARD:
+      LOG_DBG("UI", "Using Dashboard theme");
+      currentTheme = std::make_unique<DashboardTheme>();
+      currentMetrics = &DashboardMetrics::values;
+      break;
     default:
-      LOG_ERR("UI", "Unknown / unregistered theme %d, falling back to Classic", static_cast<int>(type));
+      LOG_ERR("UI", "Unknown theme %d, falling back to Classic", static_cast<int>(type));
       currentTheme = std::make_unique<BaseTheme>();
-      currentMetrics = BaseMetrics::values;
+      currentMetrics = &BaseMetrics::values;
       break;
   }
+  rebuildMetricVariants();
+}
 
-  // X4 ships with a lower top bezel, so the battery top bar lives 6 px farther
-  // down (see BaseTheme::drawBatteryTopBar). Push every header rect and the
-  // content rows below it down by the same 6 px on X4 so the gap between the
-  // bar and the page title/body stays consistent with X3. We bake this into
-  // topPadding because every header rect we draw is anchored to topPadding,
-  // and every "content below header" calculation chains off topPadding too.
-  if (gpio.deviceIsX4()) {
-    currentMetrics.topPadding += 6;
+void UITheme::rebuildMetricVariants() {
+  for (size_t index = 0; index < metricVariants.size(); ++index) {
+    auto& metrics = metricVariants[index];
+    metrics = *currentMetrics;
+    if (index >= 3) metrics.buttonHintsHeight = 0;
+    const int increase = displayStatusBarHeightIncrease(index % 3);
+    metrics.batteryBarHeight += increase;
+    metrics.headerHeight += increase;
+    metrics.homeTopPadding += increase;
   }
+}
+
+const ThemeMetrics& UITheme::getMetrics() const {
+  const uint8_t setting = SETTINGS.displayStatusBarTextSize;
+  const size_t size = setting < 3 ? setting : 0;
+#if CROSSINK_APP_CAP_TOUCH
+  // Touch initializes after static construction on some profiles. Both sets
+  // already exist, so this lookup never mutates a published metric object.
+  return metricVariants[size + (gpio.hasTouch() ? 3 : 0)];
+#else
+  return metricVariants[size];
+#endif
 }
 
 int UITheme::getNumberOfItemsPerPage(const GfxRenderer& renderer, bool hasHeader, bool hasTabBar, bool hasButtonHints,
                                      bool hasSubtitle, int extraReservedHeight) {
   const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
-  int reservedHeight = metrics.topPadding;
+  const auto safe = getInstance().getScreenSafeArea(renderer, hasButtonHints, false);
+  int contentTop = std::max(safe.y, static_cast<int>(metrics.topPadding));
   if (hasHeader) {
-    reservedHeight += metrics.headerHeight + metrics.verticalSpacing;
+    const auto header = getHeaderRect(renderer, metrics.headerHeight, safe);
+    contentTop = header.y + header.height + metrics.verticalSpacing;
   }
-  if (hasTabBar) {
-    reservedHeight += metrics.tabBarHeight;
+  if (hasTabBar) contentTop += metrics.tabBarHeight;
+  const int availableHeight = std::max(0, safe.y + safe.height - contentTop - extraReservedHeight);
+  return UITheme::getInstance().getTheme().getListPageItems(availableHeight, hasSubtitle);
+}
+
+// Screen area excluding the button hints
+Rect UITheme::getScreenSafeArea(const GfxRenderer& renderer, bool hasFrontButtonHints, bool hasSideButtonHints) {
+  auto orientation = renderer.getOrientation();
+  const int screenWidth = renderer.getScreenWidth();
+  const int screenHeight = renderer.getScreenHeight();
+  Rect safeArea = Rect{0, 0, screenWidth, screenHeight};
+  const int hintReserve = getButtonHintsReserve(renderer);
+  switch (orientation) {
+    case GfxRenderer::Orientation::Portrait:
+      if (hasFrontButtonHints) {
+        safeArea.height -= hintReserve;
+      }
+      break;
+    case GfxRenderer::Orientation::LandscapeClockwise:
+      if (hasFrontButtonHints) {
+        safeArea.x += hintReserve;
+        safeArea.width -= hintReserve;
+      }
+      break;
+    case GfxRenderer::Orientation::PortraitInverted:
+      if (hasFrontButtonHints) {
+        safeArea.y += hintReserve;
+        safeArea.height -= hintReserve;
+      }
+      break;
+    case GfxRenderer::Orientation::LandscapeCounterClockwise:
+      if (hasFrontButtonHints) {
+        safeArea.width -= hintReserve;
+      }
+      break;
   }
-  if (hasButtonHints) {
-    reservedHeight += metrics.verticalSpacing + metrics.buttonHintsHeight;
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  // Touch capability is fixed per build; the shared layout covers both targets.
+  // cppcheck-suppress knownConditionTrueFalse
+  if (hasSideButtonHints && !gpio.hasTouch()) {
+    if (deviceHasEdgeSideButtons(gpio)) left += getMetrics().sideButtonHintsWidth;
+    right += getMetrics().sideButtonHintsWidth;
   }
-  const int availableHeight = renderer.getScreenHeight() - reservedHeight - extraReservedHeight;
-  int rowHeight = hasSubtitle ? metrics.listWithSubtitleRowHeight : metrics.listRowHeight;
-  return availableHeight / rowHeight;
+  const int x = std::max(safeArea.x, left);
+  const int y = std::max(safeArea.y, top);
+  const int endX = std::min(safeArea.x + safeArea.width, screenWidth - right);
+  const int endY = std::min(safeArea.y + safeArea.height, screenHeight - bottom);
+  safeArea = Rect{x, y, std::max(0, endX - x), std::max(0, endY - y)};
+  return safeArea;
 }
 
 std::string UITheme::getCoverThumbPath(const std::string& coverBmpPath, int coverHeight) {
@@ -157,42 +247,12 @@ std::string UITheme::getCoverThumbPath(const std::string& coverBmpPath, int cove
     return "";
   }
   // Use int64_t so large heights cannot overflow before division.
-  const int coverWidth = static_cast<int>((static_cast<int64_t>(coverHeight) * 3 + 2) / 5);
+  const int coverWidth = static_cast<int>((static_cast<int64_t>(coverHeight) * 2 + 1) / 3);
   return getCoverThumbPath(coverBmpPath, coverWidth, coverHeight);
 }
 
-std::string UITheme::resolveExactCoverThumbPath(const std::string& coverBmpPath, int coverHeight) {
-  if (coverHeight <= 0) return "";
-  const int coverWidth = static_cast<int>((static_cast<int64_t>(coverHeight) * 3 + 2) / 5);
-  // No-placeholder paths are taken as-is — caller already supplied a concrete
-  // filename.
-  const size_t widthPos = coverBmpPath.find(kWidthPlaceholder);
-  const size_t heightPos = coverBmpPath.find(kHeightPlaceholder);
-  if (widthPos == std::string::npos && heightPos == std::string::npos) {
-    return coverBmpPath;
-  }
-  if (heightPos == std::string::npos) return "";
-
-  std::string out = coverBmpPath;
-  if (widthPos != std::string::npos) {
-    out.replace(widthPos, kWidthPlaceholderLength, std::to_string(coverWidth));
-  }
-  const size_t pos = out.find(kHeightPlaceholder);
-  if (pos != std::string::npos) {
-    if (widthPos != std::string::npos) {
-      // [WIDTH]x[HEIGHT] template → substitute [HEIGHT] with H.
-      out.replace(pos, kHeightPlaceholderLength, std::to_string(coverHeight));
-    } else {
-      // Legacy [HEIGHT]-only template → expand to W×H so loadRecentCovers
-      // gets a unique path per requested size (Flow at 392 and Minimal at
-      // 583 should each generate their own thumb rather than sharing).
-      out.replace(pos, kHeightPlaceholderLength, std::to_string(coverWidth) + "x" + std::to_string(coverHeight));
-    }
-  }
-  return out;
-}
-
-std::string UITheme::getCoverThumbPath(const std::string& coverBmpPath, int width, int height) {
+std::string UITheme::getCoverThumbPath(const std::string& coverBmpPath, int width, int height,
+                                       bool allowLegacyFallback) {
   if (width <= 0 || height <= 0) {
     return "";
   }
@@ -214,53 +274,24 @@ std::string UITheme::getCoverThumbPath(const std::string& coverBmpPath, int widt
     return "";
   }
 
-  // Build the exact W×H path (the preferred file the renderer will look for).
   std::string thumbPath = coverBmpPath;
-  if (hasWidthPlaceholder) {
-    const size_t widthPos = thumbPath.find(kWidthPlaceholder, 0);
+  size_t widthPos = thumbPath.find(kWidthPlaceholder, 0);
+  if (widthPos != std::string::npos) {
     thumbPath.replace(widthPos, kWidthPlaceholderLength, std::to_string(width));
   }
-  const size_t pos = thumbPath.find(kHeightPlaceholder, 0);
+  size_t pos = thumbPath.find(kHeightPlaceholder, 0);
   if (pos != std::string::npos) {
     if (hasWidthPlaceholder) {
-      // Template was `…thumb_[WIDTH]x[HEIGHT].bmp` → substitute `[HEIGHT]`.
       thumbPath.replace(pos, kHeightPlaceholderLength, std::to_string(height));
     } else {
-      // Template was legacy `…thumb_[HEIGHT].bmp` → substitute as W×H so the
-      // current build's exact path is generated (legacy form acts as fallback
-      // below).
+      std::string legacyPath = thumbPath;
+      legacyPath.replace(pos, kHeightPlaceholderLength, std::to_string(height));
       thumbPath.replace(pos, kHeightPlaceholderLength, std::to_string(width) + "x" + std::to_string(height));
+      if (allowLegacyFallback && !Storage.exists(thumbPath.c_str()) && Storage.exists(legacyPath.c_str())) {
+        return legacyPath;
+      }
     }
   }
-
-  // Also build the legacy `thumb_<H>.bmp` path so we can pick it up if the
-  // exact W×H file isn't on disk yet. Reading from coverBmpPath directly
-  // (rather than mutating the already-substituted thumbPath) makes this
-  // robust regardless of which template style the book was saved with.
-  std::string legacyPath = coverBmpPath;
-  if (hasWidthPlaceholder) {
-    // Drop "[WIDTH]x" (or "[WIDTH]" if there's no separator) so the legacy
-    // filename collapses to `thumb_<H>.bmp`. Only consume the 'x' when it's
-    // actually present, so unrelated templates aren't corrupted.
-    const size_t widthPos = legacyPath.find(kWidthPlaceholder, 0);
-    size_t eraseLen = kWidthPlaceholderLength;
-    if (widthPos + kWidthPlaceholderLength < legacyPath.size() &&
-        legacyPath[widthPos + kWidthPlaceholderLength] == 'x') {
-      eraseLen += 1;
-    }
-    legacyPath.erase(widthPos, eraseLen);
-  }
-  const size_t legacyHeightPos = legacyPath.find(kHeightPlaceholder, 0);
-  if (legacyHeightPos != std::string::npos) {
-    legacyPath.replace(legacyHeightPos, kHeightPlaceholderLength, std::to_string(height));
-  }
-
-  // Resolution chain: exact W×H → legacy H-only → any thumb in cache dir →
-  // cover.bmp (full-size 2-bit) → exact path (for generation).
-  if (Storage.exists(thumbPath.c_str())) return thumbPath;
-  if (legacyPath != thumbPath && Storage.exists(legacyPath.c_str())) return legacyPath;
-  const std::string fallback = findFallbackThumbInCacheDir(thumbPath);
-  if (!fallback.empty()) return fallback;
   return thumbPath;
 }
 
@@ -280,27 +311,175 @@ UIIcon UITheme::getFileIcon(const std::string& filename) {
   return File;
 }
 
-// The new reader progress bar floats 15 px above the screen bottom (track at
-// y=screenH-13, fill at y=screenH-15), so we reserve 15 px of vertical space
-// for it instead of the old thickness-driven calculation.
-namespace {
-constexpr int kFloatingProgressBarReserve = 15;
+int UITheme::getDisplayStatusBarFontId() {
+  switch (SETTINGS.displayStatusBarTextSize) {
+    case 1:
+      return UI_10_FONT_ID;
+    case 2:
+      return UI_12_FONT_ID;
+    default:
+      return SMALL_FONT_ID;
+  }
 }
 
-int UITheme::getStatusBarHeight() {
+int UITheme::getDisplayStatusBarHeightIncrease() {
+  return displayStatusBarHeightIncrease(SETTINGS.displayStatusBarTextSize);
+}
+
+int UITheme::getDisplayStatusBarTextHeight(const GfxRenderer& renderer) {
+  const int baseline = getInstance().getMetrics().statusBarVerticalMargin;
+  const int fontId = getDisplayStatusBarFontId();
+  return fontId == SMALL_FONT_ID ? baseline : std::max(baseline, renderer.getLineHeight(fontId) + 4);
+}
+
+int UITheme::getReaderStatusBarFontId() {
+  switch (SETTINGS.statusBarTextSize) {
+    case 1:
+      return UI_10_FONT_ID;
+    case 2:
+      return UI_12_FONT_ID;
+    default:
+      return SMALL_FONT_ID;
+  }
+}
+
+int UITheme::getReaderStatusBarTextHeight(const GfxRenderer& renderer) {
+  const int defaultHeight = getInstance().getMetrics().statusBarVerticalMargin;
+  const int fontId = getReaderStatusBarFontId();
+  if (fontId == SMALL_FONT_ID) return defaultHeight;
+  // Include ascenders and descenders, with room to center the line in the bar.
+  constexpr int textPadding = 4;
+  return std::max(defaultHeight, renderer.getLineHeight(fontId) + textPadding);
+}
+
+int UITheme::getStatusBarHeight(const GfxRenderer& renderer) {
+  return getReaderStatusBarHeight(ReaderStatusBarPosition::Bottom, renderer);
+}
+
+int UITheme::getReaderStatusBarHeight(const ReaderStatusBarPosition position, const GfxRenderer& renderer,
+                                      const ReaderStatusBarConfig* overrideConfig) {
   const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
-
-  // Add status bar margin
-  const bool showStatusBar = SETTINGS.statusBarChapterPageCount || SETTINGS.statusBarBookProgressPercentage ||
-                             SETTINGS.statusBarTitle != CrossPointSettings::STATUS_BAR_TITLE::HIDE_TITLE ||
-                             SETTINGS.statusBarBattery;
-  const bool showProgressBar =
-      SETTINGS.statusBarProgressBar != CrossPointSettings::STATUS_BAR_PROGRESS_BAR::HIDE_PROGRESS;
-  return (showStatusBar ? (metrics.statusBarVerticalMargin) : 0) + (showProgressBar ? kFloatingProgressBarReserve : 0);
+  const auto config = overrideConfig ? *overrideConfig : SETTINGS.readerStatusBar(position);
+  if (config.hidden) return 0;
+  const bool hasText = config.hasTextItems(halClock.isAvailable());
+  const int progressSpace = config.progressBar != CrossPointSettings::HIDE_PROGRESS
+                                ? static_cast<int>((config.progressBarThickness + 1) * 2) + metrics.progressBarMarginTop
+                                : 0;
+  return readerStatusBarTotalHeight(position, hasText, progressSpace, getReaderStatusBarTextHeight(renderer));
 }
 
-int UITheme::getProgressBarHeight() {
-  const bool showProgressBar =
-      SETTINGS.statusBarProgressBar != CrossPointSettings::STATUS_BAR_PROGRESS_BAR::HIDE_PROGRESS;
-  return showProgressBar ? kFloatingProgressBarReserve : 0;
+int UITheme::getProgressBarHeight() { return getReaderProgressBarHeight(ReaderStatusBarPosition::Bottom); }
+
+int UITheme::getReaderProgressBarHeight(const ReaderStatusBarPosition position) {
+  const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
+  const auto config = SETTINGS.readerStatusBar(position);
+  return !config.hidden && config.progressBar != CrossPointSettings::HIDE_PROGRESS
+             ? static_cast<int>((config.progressBarThickness + 1) * 2) + metrics.progressBarMarginTop
+             : 0;
+}
+
+int UITheme::getButtonHintsBottomInset(const GfxRenderer& renderer) { return renderer.getViewableInsets().edges[2]; }
+
+int UITheme::getButtonHintsReserve(const GfxRenderer& renderer) {
+  const int height = getInstance().getMetrics().buttonHintsHeight;
+  return height > 0 ? height + getButtonHintsBottomInset(renderer) : 0;
+}
+
+int UITheme::getHintSafeX(const GfxRenderer& renderer, const int x, const int width) {
+  const auto edges = renderer.getViewableInsets().rotated(static_cast<unsigned>(renderer.getOrientation())).edges;
+  return std::clamp(x, static_cast<int>(edges[3]),
+                    std::max(static_cast<int>(edges[3]), renderer.getScreenWidth() - edges[1] - width));
+}
+
+int UITheme::getTopStatusBarY(const GfxRenderer& renderer) {
+  const int legacyY = getInstance().getMetrics().topPadding + getTopStatusBarInset(renderer);
+  return HalScreenCalibration::panelLayout().topStatusBarY(renderer.getViewableInsets(),
+                                                           static_cast<unsigned>(renderer.getOrientation()), legacyY);
+}
+
+Rect UITheme::getHeaderRect(const GfxRenderer& renderer, const int height) {
+  const auto insets = renderer.getViewableInsets().rotated(static_cast<unsigned>(renderer.getOrientation()));
+  // drawDisplayStatusBar adds the existing board offset exactly once.
+  const int y =
+      std::max(static_cast<int>(insets.edges[0]), getTopStatusBarY(renderer) - getTopStatusBarInset(renderer));
+  const auto panel = HalScreenCalibration::panelLayout();
+  const auto corners = renderer.getViewableInsets().corners(static_cast<unsigned>(renderer.getOrientation()));
+  const int left = std::max<int>(insets.edges[3], corners[0]);
+  const int right = std::max<int>(insets.edges[1], corners[1]);
+  return Rect{left, y + panel.headerOffsetY, renderer.getScreenWidth() - left - right, height};
+}
+
+Rect UITheme::getHeaderRect(const GfxRenderer& renderer, const int height, const Rect& area) {
+  auto header = getHeaderRect(renderer, height);
+  const int right = std::min(header.x + header.width, area.x + area.width);
+  header.x = std::max(header.x, area.x);
+  header.width = std::max(0, right - header.x);
+  header.y = std::max(header.y, area.y);
+  return header;
+}
+
+int UITheme::getTopStatusBarInset(const GfxRenderer& renderer) {
+#if defined(FREEINK_DEVICE_STICKY) && FREEINK_DEVICE_STICKY
+  // The Sticky panel remains usable closer to its top edge than the shared
+  // status-bar layout assumes. Keep the clock and battery in that space.
+  (void)renderer;
+  return -5;
+#elif (defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
+    (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC)
+  // The X4 Pro and X4 Classic panels sit slightly recessed behind the
+  // portrait top bezel.
+  return renderer.getOrientation() == GfxRenderer::Orientation::Portrait ? 5 : 0;
+#endif
+
+  return HalScreenCalibration::panelLayout().statusBarOffsetY;
+}
+
+// Centered text implementation that takes the safe area into account
+void UITheme::drawCenteredText(const GfxRenderer& renderer, Rect screen, int fontId, int y, const char* text,
+                               bool black, EpdFontFamily::Style style) {
+  const int width = renderer.getTextWidth(fontId, text, style);
+  if (width > screen.width) {
+    const auto visible = renderer.truncatedText(fontId, text, screen.width, style);
+    const int x = screen.x + (screen.width - renderer.getTextWidth(fontId, visible.c_str(), style)) / 2;
+    renderer.drawText(fontId, x, y, visible.c_str(), black, style);
+    return;
+  }
+  const int x = screen.x + (screen.width - width) / 2;
+  renderer.drawText(fontId, x, y, text, black, style);
+}
+
+int UITheme::drawCenteredStatusRow(const GfxRenderer& renderer, const Rect screen, const int fontId, const int y,
+                                   const char* label, const char* value) {
+  const int labelWidth = renderer.getTextWidth(fontId, label, EpdFontFamily::BOLD);
+  const int separatorWidth = renderer.getTextWidth(fontId, ":", EpdFontFamily::BOLD) + renderer.getSpaceWidth(fontId);
+  const int width = labelWidth + separatorWidth + renderer.getTextWidth(fontId, value);
+  if (width > screen.width) {
+    // Long translations still keep this result separate from the next status.
+    const int labelHeight =
+        drawCenteredWrappedText(renderer, screen, fontId, y, label, 2, true, EpdFontFamily::BOLD, 4);
+    return labelHeight + 4 +
+           drawCenteredWrappedText(renderer, screen, fontId, y + labelHeight + 4, value, 2, true,
+                                   EpdFontFamily::REGULAR, 4);
+  }
+  const int x = screen.x + (screen.width - width) / 2;
+  renderer.drawText(fontId, x, y, label, true, EpdFontFamily::BOLD);
+  renderer.drawText(fontId, x + labelWidth, y, ":", true, EpdFontFamily::BOLD);
+  renderer.drawText(fontId, x + labelWidth + separatorWidth, y, value);
+  return renderer.getLineHeight(fontId);
+}
+
+int UITheme::drawCenteredWrappedText(const GfxRenderer& renderer, const Rect screen, const int fontId, int y,
+                                     const char* text, const int maxLines, const bool black,
+                                     const EpdFontFamily::Style style, const int lineSpacing) {
+  const auto lines = renderer.wrappedText(fontId, text, screen.width, maxLines, style);
+  return drawCenteredTextLines(renderer, screen, fontId, y, lines, black, style, lineSpacing);
+}
+
+int UITheme::drawCenteredWrappedTextAtCenter(const GfxRenderer& renderer, const Rect screen, const int fontId,
+                                             const int y, const char* text, const int maxLines, const bool black,
+                                             const EpdFontFamily::Style style, const int lineSpacing) {
+  const auto lines = renderer.wrappedText(fontId, text, screen.width, maxLines, style);
+  const int lineStep = renderer.getLineHeight(fontId) + lineSpacing;
+  const int top = y - std::max(0, static_cast<int>(lines.size()) - 1) * lineStep / 2;
+  return drawCenteredTextLines(renderer, screen, fontId, top, lines, black, style, lineSpacing);
 }

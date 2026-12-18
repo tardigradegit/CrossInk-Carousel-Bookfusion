@@ -23,6 +23,10 @@ constexpr int32_t HALF = 1 << (FRAC_BITS - 1);  // 8, added before shift for rou
 /// Convert an integer pixel value to 12.4 fixed-point.
 constexpr int32_t fromPixel(int px) { return static_cast<int32_t>(px) << FRAC_BITS; }
 
+/// Discard the two low bits of a 26.6 value, leaving four fractional bits.
+/// This preserves the final pixel snap when combining advances with fp4 kerning.
+constexpr int32_t truncate26_6_to_4(int32_t fp) { return fp >> 2; }
+
 /// Snap a fixed-point value to the nearest integer pixel.
 constexpr int toPixel(int32_t fp) { return static_cast<int>((fp + HALF) >> FRAC_BITS); }
 
@@ -36,30 +40,91 @@ namespace combiningMark {
 
 constexpr int MIN_GAP_PX = 1;
 
-/// Compute the cursor-X at which to render a combining mark so its bitmap
-/// is visually centered over the base glyph's bitmap.
-constexpr int centerOver(int baseCursorPos, int baseLeft, int baseWidth, int markLeft, int markWidth) {
-  return baseCursorPos + baseLeft + baseWidth / 2 - markWidth / 2 - markLeft;
+/// Placement of a mark relative to its base glyph.  The default heuristic —
+/// centered over the base, raised clear of its top — suits Latin diacritics
+/// and Arabic harakat, but misplaces the Hebrew niqqud whose identity depends
+/// on position: dagesh sits inside the letter body, the shin/sin dots
+/// distinguish the letter by sitting over its right/left arm, and holam hangs
+/// over the left corner.  "Native" anchors keep the glyph's font-designed
+/// height (which may overlap the base) instead of raising it.
+enum class Anchor : uint8_t {
+  CenterRaised,  ///< centered over the base, lifted above its top (default)
+  CenterNative,  ///< centered over the base at font-native height
+  RightNative,   ///< right edges aligned, font-native height
+  LeftNative,    ///< left edges aligned, font-native height
+};
+
+constexpr Anchor anchorFor(const uint32_t cp) {
+  switch (cp) {
+    case 0x05BC:  // dagesh / mapiq / shuruk dot: inside the letter body
+    case 0x05BA:  // holam haser for vav: straight above the vav stem
+      return Anchor::CenterNative;
+    case 0x05C1:  // shin dot: over the letter's right arm
+      return Anchor::RightNative;
+    case 0x05B9:  // holam: above the letter's left corner
+    case 0x05C2:  // sin dot: over the letter's left arm
+      return Anchor::LeftNative;
+    default:
+      return Anchor::CenterRaised;
+  }
 }
 
-/// Rotated-90CW variant of centerOver.  In the rotated coordinate system
+/// Horizontal offset from the base bitmap's left edge to the mark bitmap's
+/// left edge for a given anchor.
+constexpr int anchorShift(const Anchor anchor, const int baseWidth, const int markWidth) {
+  switch (anchor) {
+    case Anchor::LeftNative:
+      return 0;
+    case Anchor::RightNative:
+      return baseWidth - markWidth;
+    default:
+      return baseWidth / 2 - markWidth / 2;
+  }
+}
+
+/// Compute the cursor-X at which to render a combining mark so its bitmap
+/// lands at its anchor position over the base glyph's bitmap.
+constexpr int anchorOver(const Anchor anchor, const int baseCursorPos, const int baseLeft, const int baseWidth,
+                         const int markLeft, const int markWidth) {
+  return baseCursorPos + baseLeft + anchorShift(anchor, baseWidth, markWidth) - markLeft;
+}
+
+/// Rotated-90CW variant of anchorOver.  In the rotated coordinate system
 /// renderCharImpl uses (cursorY - left) instead of (cursorX + left), so
 /// every left/width term inverts sign.
-constexpr int centerOverRotated90CW(int baseCursorPos, int baseLeft, int baseWidth, int markLeft, int markWidth) {
-  return baseCursorPos - baseLeft - baseWidth / 2 + markWidth / 2 + markLeft;
+constexpr int anchorOverRotated90CW(const Anchor anchor, const int baseCursorPos, const int baseLeft,
+                                    const int baseWidth, const int markLeft, const int markWidth) {
+  return baseCursorPos - baseLeft - anchorShift(anchor, baseWidth, markWidth) + markLeft;
 }
 
 /// For combining marks that sit entirely above the baseline, compute how many
 /// pixels to raise the mark so there is at least MIN_GAP_PX between its bottom
 /// edge and the top of the base glyph.  Returns 0 for marks that extend to or
-/// below the baseline (e.g. cedilla, dot-below, ogonek).
-constexpr int raiseAboveBase(int markTop, int markHeight, int baseTop) {
+/// below the baseline (e.g. cedilla, dot-below, ogonek) and for anchors that
+/// keep the font-native height (dagesh must stay inside the letter, the
+/// shin/sin dots touch its arms).
+constexpr int raiseAboveBase(const Anchor anchor, const int markTop, const int markHeight, const int baseTop) {
+  if (anchor != Anchor::CenterRaised) return 0;
   if (markTop - markHeight <= 0) return 0;
   const int gap = markTop - markHeight - baseTop;
   return (gap < MIN_GAP_PX) ? (MIN_GAP_PX - gap) : 0;
 }
 
 }  // namespace combiningMark
+
+/// GCC/Clang (the ESP32 firmware toolchain) pack structs with __attribute__((packed)).
+/// MSVC (host unit tests) has no equivalent attribute and instead needs a #pragma pack
+/// region achieving the same 1-byte alignment. These macros keep the on-disk font layout
+/// identical across both toolchains.
+#if defined(_MSC_VER)
+#define EPD_PACKED_BEGIN __pragma(pack(push, 1))
+#define EPD_PACKED_END __pragma(pack(pop))
+#define EPD_PACKED_ATTR
+#else
+#define EPD_PACKED_BEGIN
+#define EPD_PACKED_END
+#define EPD_PACKED_ATTR __attribute__((packed))
+#endif
 
 /// Fixed-point conventions used by EpdGlyph and EpdFontData:
 ///   advanceX:   12.4 unsigned fixed-point in uint16_t  (use fp4::toPixel)
@@ -95,20 +160,24 @@ typedef struct {
 
 /// Maps a codepoint to a kerning class ID, sorted by codepoint for binary search.
 /// Class IDs are 1-based; codepoints not in the table have implicit class 0 (no kerning).
+EPD_PACKED_BEGIN
 typedef struct {
   uint16_t codepoint;  ///< Unicode codepoint
   uint8_t classId;     ///< 1-based kerning class ID
-} __attribute__((packed)) EpdKernClassEntry;
+} EPD_PACKED_ATTR EpdKernClassEntry;
+EPD_PACKED_END
 
 /// Ligature substitution for a specific glyph pair, sorted by `pair` for binary search.
 /// `pair` encodes (leftCodepoint << 16 | rightCodepoint) for single-key lookup.
+EPD_PACKED_BEGIN
 typedef struct {
   uint32_t pair;        ///< Packed codepoint pair (left << 16 | right)
   uint32_t ligatureCp;  ///< Codepoint of the replacement ligature glyph
-} __attribute__((packed)) EpdLigaturePair;
+} EPD_PACKED_ATTR EpdLigaturePair;
+EPD_PACKED_END
 
 /// Data stored for FONT AS A WHOLE
-typedef struct {
+typedef struct EpdFontData {
   const uint8_t* bitmap;                ///< Glyph bitmaps, concatenated
   const EpdGlyph* glyph;                ///< Glyph array
   const EpdUnicodeInterval* intervals;  ///< Valid unicode intervals for this font
@@ -122,7 +191,20 @@ typedef struct {
   const uint16_t* glyphToGroup;               ///< Per-glyph group ID (nullptr for contiguous-group fonts)
   const EpdKernClassEntry* kernLeftClasses;   ///< Sorted left-side class map (nullptr if none)
   const EpdKernClassEntry* kernRightClasses;  ///< Sorted right-side class map (nullptr if none)
-  const int8_t* kernMatrix;              ///< Flat leftClassCount x rightClassCount matrix, 4.4 fixed-point in pixels
+  /// Built-in fonts split class-map codepoints from class IDs so the binary
+  /// search reads a naturally aligned, smaller array. SD-card fonts retain the
+  /// packed class maps above because .cpfont files map them in place.
+  const uint16_t* kernLeftCodepoints;   ///< nullptr when this font uses the packed form
+  const uint8_t* kernLeftClassIds;      ///< parallel to kernLeftCodepoints
+  const uint16_t* kernRightCodepoints;  ///< nullptr when this font uses the packed form
+  const uint8_t* kernRightClassIds;     ///< parallel to kernRightCodepoints
+  const int8_t* kernMatrix;             ///< Flat leftClassCount x rightClassCount matrix, 4.4 fixed-point in pixels
+  /// Sparse built-in kerning. Row `l` occupies
+  /// [kernRowOffsets[l], kernRowOffsets[l+1]) in the column/value arrays.
+  /// SD-card fonts retain kernMatrix instead.
+  const uint16_t* kernRowOffsets;        ///< kernLeftClassCount + 1 entries, or nullptr for dense matrices
+  const uint8_t* kernSparseCols;         ///< 0-based right class for each non-zero entry
+  const int8_t* kernSparseValues;        ///< 4.4 fixed-point value for each non-zero entry
   uint16_t kernLeftEntryCount;           ///< Entries in kernLeftClasses
   uint16_t kernRightEntryCount;          ///< Entries in kernRightClasses
   uint8_t kernLeftClassCount;            ///< Number of distinct left classes (matrix rows)
@@ -141,6 +223,26 @@ typedef struct {
   /// Context pointer for glyphMissHandler (typically SdCardFont*).  Also used by
   /// GfxRenderer::getGlyphBitmap() to retrieve overflow bitmaps via SdCardFont.
   void* glyphMissCtx;
+
+  /// Full-coverage query for fonts whose interval table only reflects what is
+  /// currently in RAM (SD card fonts: stub/mini data cover at most one page of
+  /// glyphs).  Called by hasCodepoint() when the interval table misses; must
+  /// answer from RAM-resident data without storage I/O.  Shares glyphMissCtx.
+  /// nullptr for fonts whose interval table is already complete (built-ins).
+  bool (*coverageHandler)(void* ctx, uint32_t codepoint);
+#if CROSSINK_SCALABLE_FONTS
+  // Optional scalable backend. Metrics never rasterize; bitmap is consumed
+  // before the next bitmap request. These are null for legacy bitmap fonts.
+  const EpdGlyph* (*dynamicGlyphHandler)(void*, uint32_t) = nullptr;
+  const uint8_t* (*bitmapHandler)(void*, const EpdGlyph*) = nullptr;
+  int8_t (*kerningHandler)(void*, uint32_t, uint32_t) = nullptr;
+  uint32_t (*ligatureHandler)(void*, uint32_t, uint32_t) = nullptr;
+#endif
+#if CROSSINK_SCALABLE_FONTS
+  // Non-owning identity shared by all sizes of one scalable face.
+  const void* sizeFamily = nullptr;
+  uint8_t pointSize = 0;
+#endif
 } EpdFontData;
 
 namespace syntheticGlyph {
@@ -158,8 +260,55 @@ constexpr bool isGreekFallback(uint32_t cp) {
   return cp == GREEK_CAPITAL_GAMMA || cp == GREEK_SMALL_EPSILON || cp == GREEK_SMALL_OMEGA;
 }
 constexpr bool isReplacementFallback(uint32_t cp) { return cp == 0xFFFD; }
+// Unicode White_Space plus invisible spacing/join controls that can survive shaping.
+// Line separators are blank here; paragraph/line breaking belongs to the reader parser.
+constexpr bool isZeroWidthSpace(uint32_t cp) {
+  return cp == 0x180E || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2060 && cp <= 0x2064) || cp == 0xFEFF;
+}
 constexpr bool isSpaceFallback(uint32_t cp) {
-  return cp == 0x00A0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+  return (cp >= 0x0009 && cp <= 0x000D) || cp == 0x0085 || cp == 0x00A0 || cp == 0x1680 ||
+         (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
+         cp == 0x3000 || isZeroWidthSpace(cp);
+}
+
+// Ogham can carry a stemline in fonts that draw one; preserve that native glyph.
+constexpr bool isBlankSpace(uint32_t cp, bool hasNativeGlyph) {
+  return isSpaceFallback(cp) && (cp != 0x1680 || !hasNativeGlyph);
+}
+
+// Font-relative approximations when the face has no blank glyph for a space.
+inline uint16_t spaceAdvanceX(uint32_t cp, uint16_t em, uint16_t space, uint16_t figure = 0, uint16_t punctuation = 0) {
+  if (isZeroWidthSpace(cp)) return 0;
+  if (em == 0) em = fp4::fromPixel(8);
+  if (space == 0) space = (em + 1) / 3;
+  switch (cp) {
+    case 0x2000:  // en quad
+    case 0x2002:  // en space
+      return (em + 1) / 2;
+    case 0x2001:  // em quad
+    case 0x2003:  // em space
+    case 0x3000:  // ideographic space
+      return em;
+    case 0x2004:
+      return (em + 1) / 3;
+    case 0x2005:
+      return (em + 2) / 4;
+    case 0x2006:
+      return (em + 3) / 6;
+    case 0x2007:
+      return figure ? figure : (em + 1) / 2;
+    case 0x2008:
+      return punctuation ? punctuation : space;
+    case 0x2009:  // thin space
+    case 0x202F:  // narrow no-break space
+      return (em + 2) / 5;
+    case 0x200A:
+      return (em + 5) / 10;
+    case 0x205F:
+      return (em * 4 + 9) / 18;
+    default:
+      return space;
+  }
 }
 constexpr uint32_t aliasCodepoint(uint32_t cp) {
   return cp == MODIFIER_LETTER_TURNED_COMMA ? LEFT_SINGLE_QUOTATION_MARK : cp;

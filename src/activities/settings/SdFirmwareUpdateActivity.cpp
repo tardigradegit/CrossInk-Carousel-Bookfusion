@@ -10,6 +10,7 @@
 #include "MappedInputManager.h"
 #include "activities/home/FileBrowserActivity.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/FirmwareFlasher.h"
@@ -68,7 +69,7 @@ void SdFirmwareUpdateActivity::onPickerResult(const ActivityResult& result) {
 bool SdFirmwareUpdateActivity::validateFirmware() {
   HalFile file;
   if (!Storage.openFileForRead("FW", firmwarePath.c_str(), file) || !file) {
-    errorMessage = tr(STR_FIRMWARE_FILE_OPEN_FAILED);
+    setError(firmware_flash::Result::OPEN_FAIL);
     return false;
   }
   firmwareSize = file.fileSize();
@@ -81,14 +82,14 @@ bool SdFirmwareUpdateActivity::validateFirmware() {
   const esp_partition_t* dest = esp_ota_get_next_update_partition(nullptr);
   if (!dest) {
     LOG_ERR("FW", "no next-update partition available");
-    errorMessage = tr(STR_INVALID_FIRMWARE);
+    setError(firmware_flash::Result::NO_PARTITION);
     return false;
   }
   const size_t partitionLimit = dest->size;
   if (firmwareSize > partitionLimit) {
     LOG_ERR("FW", "firmware (%u bytes) exceeds partition (%u bytes)", static_cast<unsigned>(firmwareSize),
             static_cast<unsigned>(partitionLimit));
-    errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
+    setError(firmware_flash::Result::TOO_LARGE);
     return false;
   }
 
@@ -99,16 +100,44 @@ bool SdFirmwareUpdateActivity::validateFirmware() {
   const auto vr = firmware_flash::validateImageFile(firmwarePath.c_str(), partitionLimit);
   if (vr != firmware_flash::Result::OK) {
     LOG_ERR("FW", "image validation failed: %s", firmware_flash::resultName(vr));
-    if (vr == firmware_flash::Result::TOO_LARGE) {
-      errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
-    } else if (vr == firmware_flash::Result::TOO_SMALL) {
-      errorMessage = tr(STR_FIRMWARE_TOO_SMALL);
-    } else {
-      errorMessage = tr(STR_INVALID_FIRMWARE);
-    }
+    setError(vr);
     return false;
   }
   return true;
+}
+
+void SdFirmwareUpdateActivity::setError(firmware_flash::Result result) {
+  errorResult = result;
+  switch (result) {
+    case firmware_flash::Result::OPEN_FAIL:
+      errorMessage = tr(STR_FIRMWARE_FILE_OPEN_FAILED);
+      break;
+    case firmware_flash::Result::TOO_LARGE:
+      errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
+      break;
+    case firmware_flash::Result::TOO_SMALL:
+      errorMessage = tr(STR_FIRMWARE_TOO_SMALL);
+      break;
+    case firmware_flash::Result::BAD_CHIP:
+    case firmware_flash::Result::WRONG_BOARD:
+      errorMessage = tr(STR_FIRMWARE_WRONG_DEVICE);
+      break;
+    case firmware_flash::Result::BAD_CHECKSUM:
+    case firmware_flash::Result::BAD_SHA:
+      errorMessage = tr(STR_UPDATE_HASH_MISMATCH);
+      break;
+    case firmware_flash::Result::OOM:
+      errorMessage = tr(STR_MEMORY_ERROR);
+      break;
+    case firmware_flash::Result::ERASE_FAIL:
+    case firmware_flash::Result::WRITE_FAIL:
+    case firmware_flash::Result::OTADATA_FAIL:
+      errorMessage = tr(STR_FIRMWARE_WRITE_FAILED);
+      break;
+    default:
+      errorMessage = tr(STR_INVALID_FIRMWARE);
+      break;
+  }
 }
 
 void SdFirmwareUpdateActivity::promptConfirmation() {
@@ -167,7 +196,7 @@ void SdFirmwareUpdateActivity::performUpdate() {
   const auto result = firmware_flash::flashFromSdPath(firmwarePath.c_str(), progressCb, this);
   if (result != firmware_flash::Result::OK) {
     LOG_ERR("FW", "flash failed: %s", firmware_flash::resultName(result));
-    errorMessage = tr(STR_FIRMWARE_WRITE_FAILED);
+    setError(result);
     RenderLock lock(*this);
     state = State::FAILED;
     requestUpdate();
@@ -186,8 +215,11 @@ void SdFirmwareUpdateActivity::performUpdate() {
 
 void SdFirmwareUpdateActivity::loop() {
   if (state == State::FAILED) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
-        mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    int x = 0;
+    int y = 0;
+    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
       if (recoveryMode) {
         // Go back to picker so user can try a different .bin
         state = State::PICKING;
@@ -207,10 +239,16 @@ void SdFirmwareUpdateActivity::render(RenderLock&&) {
   renderer.clearScreen();
 
   const char* headerText = recoveryMode ? tr(STR_RECOVERY_MODE) : tr(STR_SD_FIRMWARE_UPDATE);
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, headerText);
+  const Rect header = TouchHeaderBackButton::headerRect(renderer, mappedInput);
+  if (state == State::FAILED && mappedInput.hasTouchHardware()) {
+    TouchHeaderBackButton::draw(renderer, header, headerText, false);
+  } else {
+    GUI.drawHeader(renderer, header, headerText);
+  }
 
   const auto lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
   const auto top = (pageHeight - lineHeight) / 2;
+  const Rect textArea{metrics.contentSidePadding, 0, pageWidth - metrics.contentSidePadding * 2, pageHeight};
 
   if (state == State::VALIDATING) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_VALIDATING_FIRMWARE));
@@ -233,21 +271,29 @@ void SdFirmwareUpdateActivity::render(RenderLock&&) {
     // Percent label is drawn by BaseTheme::drawProgressBar; this slot is left intentionally empty
     // so the do-not-power-off line below stays at the same Y as before.
     y += lineHeight + metrics.verticalSpacing;
-    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_FIRMWARE_UPDATE_DO_NOT_POWER_OFF));
+    UITheme::drawCenteredWrappedText(renderer, textArea, UI_10_FONT_ID, y, tr(STR_FIRMWARE_UPDATE_DO_NOT_POWER_OFF), 2);
   } else if (state == State::SUCCESS) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_UPDATE_COMPLETE), true, EpdFontFamily::BOLD);
-    renderer.drawCenteredText(UI_10_FONT_ID, top + lineHeight + metrics.verticalSpacing, tr(STR_RESTARTING_HINT));
+    UITheme::drawCenteredWrappedText(renderer, textArea, UI_10_FONT_ID, top + lineHeight + metrics.verticalSpacing,
+                                     tr(STR_RESTARTING_HINT), 3);
   } else if (state == State::FAILED) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_UPDATE_FAILED), true, EpdFontFamily::BOLD);
+    int y = top + lineHeight + metrics.verticalSpacing;
     if (!errorMessage.empty()) {
-      renderer.drawCenteredText(UI_10_FONT_ID, top + lineHeight + metrics.verticalSpacing, errorMessage.c_str());
+      y += UITheme::drawCenteredWrappedText(renderer, textArea, UI_10_FONT_ID, y, errorMessage.c_str(), 3);
     }
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    if (errorResult != firmware_flash::Result::OK) {
+      // Stable diagnostic identifiers are deliberately not translated, so a
+      // photo carries the same exact failure reason as the serial log.
+      UITheme::drawCenteredWrappedText(renderer, textArea, UI_10_FONT_ID, y + metrics.verticalSpacing,
+                                       firmware_flash::resultName(errorResult), 2);
+    }
+    const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else {
     // PICKING / CONFIRMING: a sub-activity is on top, nothing to draw.
     if (recoveryMode) {
-      renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_RECOVERY_MODE_HINT));
+      UITheme::drawCenteredWrappedText(renderer, textArea, UI_10_FONT_ID, top, tr(STR_RECOVERY_MODE_HINT), 3);
     }
   }
 

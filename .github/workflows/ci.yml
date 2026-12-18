@@ -4,7 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
+
+# A newer commit supersedes older PR validation; keep main pushes independent.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -41,80 +45,74 @@ jobs:
         with:
           submodules: recursive
 
-      - uses: actions/setup-python@v6
+      - uses: $/.github/actions/setup-platformio
         with:
-          python-version: "3.14"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
-          enable-cache: true
-
-      - name: Cache PlatformIO packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.platformio
-          key: ${{ runner.os }}-platformio-${{ hashFiles('platformio.ini', 'platformio.local.example.ini') }}
-          restore-keys: |
-            ${{ runner.os }}-platformio-
-
-      - name: Install PlatformIO Core
-        run: uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
+          cache-scope: cppcheck
 
       - name: Run cppcheck
-        run: pio check --fail-on-defect low --fail-on-defect medium --fail-on-defect high
+        run: |
+          python - check -e default --fail-on-defect low --fail-on-defect medium --fail-on-defect high <<'PY'
+          from functools import cache
+          from pathlib import Path
+          from platformio.__main__ import main
+          from platformio.check.tools.cppcheck import CppcheckCheckTool
+          from platformio.package.manager.tool import ToolPackageManager
+
+          # Keep the analyzer used by the previous ESP32 platform. The new
+          # bundled analyzer needs libpcre3, unavailable on Ubuntu 26.04.
+          @cache
+          def cppcheck_path():
+              package = ToolPackageManager().install('platformio/tool-cppcheck@~1.21100.0')
+              return str(Path(package.path) / 'cppcheck')
+
+          # Resolve the replacement after the platform prepares build metadata.
+          original = CppcheckCheckTool.configure_command
+
+          def configure_command(self, language, src_file):
+              command = original(self, language, src_file)
+              command[0] = cppcheck_path()
+              return command
+
+          CppcheckCheckTool.configure_command = configure_command
+          raise SystemExit(main())
+          PY
 
   build:
+    # Firmware artifacts are validated on pull requests; release builds stay
+    # in the dedicated release workflow.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [default, x4-pro, eego_a4, eego_a4-debug]
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
 
-      - uses: actions/setup-python@v6
+      - uses: $/.github/actions/setup-platformio
         with:
-          python-version: "3.14"
+          cache-scope: ${{ matrix.environment }}
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
-          enable-cache: true
+      - name: Verify EEGO A4 build and release contracts
+        if: matrix.environment == 'eego_a4'
+        run: |
+          python3 scripts/test_eego_a4_release.py
+          python3 scripts/test_build_identity.py
 
-      - name: Cache PlatformIO packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.platformio
-          key: ${{ runner.os }}-platformio-${{ hashFiles('platformio.ini', 'platformio.local.example.ini') }}
-          restore-keys: |
-            ${{ runner.os }}-platformio-
-
-      - name: Install PlatformIO Core
-        run: uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
-
-      - name: Build CrossInk
+      - name: Build ${{ matrix.environment }} firmware
         run: |
           set -euo pipefail
-          pio run | tee pio.log
+          pio run -j1 -e ${{ matrix.environment }} | tee pio-${{ matrix.environment }}.log
 
       - name: Extract firmware stats
         run: |
           set -euo pipefail
           {
-            echo "## Firmware build stats"
-            grep -E "RAM:\s|Flash:\s" pio.log | while read -r line; do echo "- ${line}"; done
+            echo "## ${{ matrix.environment }} firmware build stats"
+            grep -E "RAM:\s|Flash:\s" pio-${{ matrix.environment }}.log | while read -r line; do echo "- ${line}"; done
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: firmware
-          path: |
-            .pio/build/tiny/firmware-tiny.bin
-            .pio/build/xlarge/firmware-xlarge.bin
-            .pio/build/no_emoji/firmware-no_emoji.bin
-          if-no-files-found: error
 
   # This job is used as the PR required actions check, allows for changes to other steps in the future without breaking
   # PR requirements.

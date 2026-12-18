@@ -6,10 +6,14 @@
 #include <string>
 #include <vector>
 
+#include "components/OptionLabels.h"
+#include "fontIds.h"
+#include "util/ReaderStatusBarConfig.h"
+
 class GfxRenderer;
 struct RecentBook;
 struct BookReadingStats;
-struct DecodedThumb;
+struct GlobalReadingStats;
 
 struct Rect {
   int x;
@@ -25,6 +29,46 @@ struct TabInfo {
   bool selected;
 };
 
+struct ReaderStatusBarContent {
+  // Readers share one frame's sample between bars; -1 samples locally for previews/global bars.
+  int batteryPercentage = -1;
+  bool outsideReader = false;
+  float bookProgress = 0;
+  float chapterProgress = -1;
+  int chapterPage = 0;
+  int chapterPageCount = 0;
+  int stablePage = 0;
+  int stablePageCount = 0;
+  const char* bookTitle = nullptr;
+  const char* chapterTitle = nullptr;
+  const char* timeLeftBook = nullptr;
+  const char* timeLeftChapter = nullptr;
+  const char* previewClock = nullptr;
+  const char* autoTurnLabel = nullptr;
+  bool bookmarked = false;
+  bool showProgress = true;
+  bool pageCountEstimated = false;
+  bool darkMode = false;
+  int edgePadding = 0;
+  int previewOriginY = -1;
+  // Optional borrowed bounds, used only during this draw call.
+  const Rect* horizontalBounds = nullptr;
+};
+
+enum class ThemeTabBarAppearance : uint8_t {
+  Pill,
+  BorderedText,
+};
+
+// The Classic and Lyra-derived themes share the same status-bar artwork.
+// Keep its bounds in one place so changing a theme cannot subtly shift the
+// clock or battery percentage relative to the other main themes.
+namespace StatusBarMetrics {
+constexpr int batteryWidth = 15;
+constexpr int batteryHeight = 12;
+constexpr int sideInset = 12;
+}  // namespace StatusBarMetrics
+
 struct ThemeMetrics {
   int batteryWidth;
   int batteryHeight;
@@ -34,14 +78,32 @@ struct ThemeMetrics {
   int headerHeight;
   int verticalSpacing;
 
+  int previewPadding;
+  int previewHeightPercent;
+
   int contentSidePadding;
   int listRowHeight;
   int listWithSubtitleRowHeight;
+  // FreeInkUI screens take shape from the theme and size from UIScale.
+  int listRowGap;
+  int listRowRadius;
+  int listInset;
+  int listSidePadding;
+  int listSelectionStyle;
+  int listScrollWidth;
+  int listScrollSide;
+  bool listTitleBold;
+  int headerSidePadding;
+  int headerUnderlineSize;
+  int headerTitleAlign;
+  int headerBatterySide;
+  bool headerBatteryDetached;
   int menuRowHeight;
   int menuSpacing;
 
   int tabSpacing;
   int tabBarHeight;
+  ThemeTabBarAppearance tabBarAppearance;
 
   int scrollBarWidth;
   int scrollBarRightOffset;
@@ -60,18 +122,44 @@ struct ThemeMetrics {
   int progressBarMarginTop;
   int statusBarHorizontalMargin;
   int statusBarVerticalMargin;
-
-  int keyboardKeyWidth;
   int keyboardKeyHeight;
   int keyboardKeySpacing;
-  int keyboardBottomKeyHeight;
-  int keyboardBottomKeySpacing;
-  bool keyboardBottomAligned;
   bool keyboardCenteredText;
   int keyboardVerticalOffset;
   int keyboardTextFieldWidthPercent;
   int keyboardWidthPercent;
-  int keyboardKeyCornerRadius;
+
+  float popupTopOffsetRatio;
+  int popupMarginX;
+  int popupMarginY;
+  int popupFrameThickness;
+  int popupCornerRadius;
+  bool popupTextBold;
+  bool popupTextInverted;
+  int popupTextBaselineOffsetY;
+  int popupProgressBarHeight;
+  bool popupProgressDrawOutline;
+  bool popupProgressClampPercent;
+  bool popupProgressFillInverted;
+  bool popupProgressOutlineInverted;
+
+  int optionPopupItemSpacing;
+  int optionPopupInnerPadding;
+  int optionPopupSelectionHPadding;
+  int optionPopupSelectionVPadding;
+  int optionPopupTitleGap;
+  bool optionPopupUseSmallFont;
+  bool optionPopupOptionFontBold;
+  int optionPopupSelectionRadius;
+  bool optionPopupSelectionLight;
+  bool optionPopupDrawAllRows;
+  int optionPopupDialogSideMargin;
+  bool optionPopupTitleSeparator;
+
+  int textFieldHorizontalPadding;
+  int textFieldNormalThickness;
+  int textFieldCursorThickness;
+  int textFieldLineEndOffset;
 };
 
 enum UIIcon {
@@ -85,30 +173,47 @@ enum UIIcon {
   Settings,
   Transfer,
   Library,
+  Opds,
   Wifi,
   Hotspot,
-  Chart
+  Chart,
+  BookCheck,
+  Plugins
 };
-
-enum class KeyboardKeyType { Normal, Shift, Mode, Space, Del, Ok, Disabled };
 
 // Default theme implementation (Classic Theme)
 // Additional themes can inherit from this and override methods as needed
 
 namespace BaseMetrics {
-constexpr ThemeMetrics values = {.batteryWidth = 15,
-                                 .batteryHeight = 12,
+constexpr ThemeMetrics values = {.batteryWidth = StatusBarMetrics::batteryWidth,
+                                 .batteryHeight = StatusBarMetrics::batteryHeight,
                                  .topPadding = 5,
-                                 .batteryBarHeight = 20,
-                                 .headerHeight = 45,
+                                 .batteryBarHeight = 45,
+                                 .headerHeight = 70,
                                  .verticalSpacing = 10,
+                                 .previewPadding = 12,
+                                 .previewHeightPercent = 30,
                                  .contentSidePadding = 20,
                                  .listRowHeight = 30,
                                  .listWithSubtitleRowHeight = 50,
+                                 .listRowGap = 0,
+                                 .listRowRadius = 0,
+                                 .listInset = 0,
+                                 .listSidePadding = 20,
+                                 .listSelectionStyle = 0,
+                                 .listScrollWidth = 4,
+                                 .listScrollSide = 0,
+                                 .listTitleBold = false,
+                                 .headerSidePadding = 18,
+                                 .headerUnderlineSize = 0,
+                                 .headerTitleAlign = 1,
+                                 .headerBatterySide = 0,
+                                 .headerBatteryDetached = true,
                                  .menuRowHeight = 45,
                                  .menuSpacing = 8,
                                  .tabSpacing = 10,
                                  .tabBarHeight = 50,
+                                 .tabBarAppearance = ThemeTabBarAppearance::Pill,
                                  .scrollBarWidth = 4,
                                  .scrollBarRightOffset = 5,
                                  .homeTopPadding = 40,
@@ -123,17 +228,41 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .progressBarMarginTop = 1,
                                  .statusBarHorizontalMargin = 5,
                                  .statusBarVerticalMargin = 19,
-                                 .keyboardKeyWidth = 22,
-                                 .keyboardKeyHeight = 40,
+                                 .keyboardKeyHeight = 56,
                                  .keyboardKeySpacing = 0,
-                                 .keyboardBottomKeyHeight = 35,
-                                 .keyboardBottomKeySpacing = 5,
-                                 .keyboardBottomAligned = true,
                                  .keyboardCenteredText = false,
                                  .keyboardVerticalOffset = -13,
                                  .keyboardTextFieldWidthPercent = 85,
-                                 .keyboardWidthPercent = 90,
-                                 .keyboardKeyCornerRadius = 0};
+                                 .keyboardWidthPercent = 94,
+                                 .popupTopOffsetRatio = 0.075f,
+                                 .popupMarginX = 15,
+                                 .popupMarginY = 15,
+                                 .popupFrameThickness = 2,
+                                 .popupCornerRadius = 0,
+                                 .popupTextBold = true,
+                                 .popupTextInverted = true,
+                                 .popupTextBaselineOffsetY = -2,
+                                 .popupProgressBarHeight = 4,
+                                 .popupProgressDrawOutline = false,
+                                 .popupProgressClampPercent = false,
+                                 .popupProgressFillInverted = true,
+                                 .popupProgressOutlineInverted = true,
+                                 .optionPopupItemSpacing = 6,
+                                 .optionPopupInnerPadding = 16,
+                                 .optionPopupSelectionHPadding = 8,
+                                 .optionPopupSelectionVPadding = 4,
+                                 .optionPopupTitleGap = 10,
+                                 .optionPopupUseSmallFont = true,
+                                 .optionPopupOptionFontBold = true,
+                                 .optionPopupSelectionRadius = 0,
+                                 .optionPopupSelectionLight = false,
+                                 .optionPopupDrawAllRows = false,
+                                 .optionPopupDialogSideMargin = 20,
+                                 .optionPopupTitleSeparator = true,
+                                 .textFieldHorizontalPadding = 6,
+                                 .textFieldNormalThickness = 1,
+                                 .textFieldCursorThickness = 3,
+                                 .textFieldLineEndOffset = 0};
 }
 
 class BaseTheme {
@@ -142,56 +271,72 @@ class BaseTheme {
 
   // Component drawing methods
   void drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total) const;
-  void drawBatteryLeft(const GfxRenderer& renderer, Rect rect,
-                       bool showPercentage = true) const;  // Left aligned (reader mode)
-  void drawBatteryRight(const GfxRenderer& renderer, Rect rect,
-                        bool showPercentage = true) const;  // Right aligned (UI headers)
-  virtual void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const;
+  void drawBatteryLeft(const GfxRenderer& renderer, Rect rect, uint16_t percentage, bool showPercentage = true,
+                       bool foregroundBlack = true,
+                       int fontId = SMALL_FONT_ID) const;  // Left aligned (reader mode)
+  void drawBatteryRight(const GfxRenderer& renderer, Rect rect, uint16_t percentage, bool showPercentage = true,
+                        bool foregroundBlack = true,
+                        int fontId = SMALL_FONT_ID) const;  // Right aligned (UI headers)
+  virtual void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage,
+                               bool foregroundBlack = true) const;
+  // Button hint labels use three states: non-empty labels draw an active hint,
+  // an empty string clears an inactive slot, and nullptr preserves the existing
+  // background without drawing or registering a target.
   virtual void drawButtonHints(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                const char* btn4, bool allowInvertedText = false) const;
   virtual void drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const;
+  virtual int getMenuRowHeight(const GfxRenderer& renderer) const;
+  virtual int getListRowStep(bool hasSubtitle, int rowHeightScale = 1) const;
+  virtual int getListPageItems(int contentHeight, bool hasSubtitle, int rowHeightScale = 1) const;
   virtual void drawList(const GfxRenderer& renderer, Rect rect, int itemCount, int selectedIndex,
                         const std::function<std::string(int index)>& rowTitle,
                         const std::function<std::string(int index)>& rowSubtitle = nullptr,
                         const std::function<UIIcon(int index)>& rowIcon = nullptr,
                         const std::function<std::string(int index)>& rowValue = nullptr, bool highlightValue = false,
                         const std::function<bool(int index)>& rowDimmed = nullptr,
-                        const std::function<bool(int index)>& isHeader = nullptr) const;
-  virtual void drawHeader(const GfxRenderer& renderer, Rect rect, const char* title,
-                          const char* subtitle = nullptr) const;
+                        const std::function<bool(int index)>& isHeader = nullptr, int rowHeightScale = 1,
+                        bool showSelection = true) const;
+  virtual void drawHeader(const GfxRenderer& renderer, Rect rect, const char* title, const char* subtitle = nullptr,
+                          bool readerContext = false, bool showStatus = true, bool filenameTitle = false) const;
   virtual void drawSubHeader(const GfxRenderer& renderer, Rect rect, const char* label,
                              const char* rightLabel = nullptr) const;
   virtual void drawTabBar(const GfxRenderer& renderer, Rect rect, const std::vector<TabInfo>& tabs,
                           bool selected) const;
-  // `thumbDataBuffers` is an optional caller-owned RAM cache of each book's
-  // thumbnail BMP bytes (parallel-indexed with `recentBooks`). When provided,
-  // themes that decode covers can construct memory-backed `Bitmap`s instead
-  // of reopening SD files for every render. Pass nullptr (or an empty inner
-  // vector for a specific book) to force file-backed reads as before.
+  virtual bool tabIndexFromPoint(const GfxRenderer& renderer, Rect rect, const std::vector<TabInfo>& tabs, int x, int y,
+                                 int& index) const;
   virtual void drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                                    int selectorIndex, bool& coverRendered, bool& coverBufferStored,
                                    bool& bufferRestored, const std::function<bool()>& storeCoverBuffer,
                                    const BookReadingStats* stats = nullptr, float progressPercent = -1.0f,
-                                   const std::vector<std::vector<uint8_t>>* thumbDataBuffers = nullptr,
-                                   const std::vector<DecodedThumb>* decodedThumbs = nullptr) const;
+                                   const GlobalReadingStats* globalStats = nullptr,
+                                   const char* currentChapterTitle = nullptr) const;
   virtual void drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
-                              const std::function<std::string(int index)>& buttonLabel,
+                              const std::function<const char*(int index)>& buttonLabel,
                               const std::function<UIIcon(int index)>& rowIcon) const;
-  virtual Rect drawPopup(const GfxRenderer& renderer, const char* message) const;
+  // With preserveBackdrop, leave the popup on the display but restore the backing
+  // pixels for the next redraw. An empty rect means preservation failed and the
+  // popup was skipped. Caller must own RenderLock.
+  virtual Rect drawPopup(const GfxRenderer& renderer, const char* message, bool preserveBackdrop = false) const;
+  virtual void drawOptionPopup(const GfxRenderer& renderer, const char* title, OptionLabels options, int selectedIndex,
+                               bool showConfirmationFooter = false, const char* cancelLabel = nullptr,
+                               const char* saveLabel = nullptr, bool saveFocused = false, int primaryOptionIndex = -1,
+                               const char* noteLabel = nullptr, const char* noteBody = nullptr,
+                               int firstOptionIndex = -1, const char* secondNoteLabel = nullptr,
+                               const char* secondNoteBody = nullptr) const;
   virtual void fillPopupProgress(const GfxRenderer& renderer, const Rect& layout, const int progress) const;
-  virtual void drawStatusBar(GfxRenderer& renderer, const float bookProgress, const int currentPage,
-                             const int pageCount, std::string title, const int paddingBottom = 0,
-                             const int textYOffset = 0, const bool isPageBookmarked = false) const;
+  // title is borrowed and must stay alive for the call; pass nullptr or "" for none.
+  virtual void drawReaderStatusBar(const GfxRenderer& renderer, ReaderStatusBarPosition position,
+                                   const ReaderStatusBarContent& content,
+                                   const ReaderStatusBarConfig* overrideConfig = nullptr) const;
+  void drawDisplayStatusBar(const GfxRenderer& renderer, int topY, const Rect* horizontalBounds = nullptr) const;
+#ifdef SIMULATOR
+  // Smoke-test hook: origin Y of the latest drawDisplayStatusBar call (-1 if none since the last take).
+  static int takeLastDisplayStatusBarOriginY();
+#endif
   virtual void drawHelpText(const GfxRenderer& renderer, Rect rect, const char* label) const;
   virtual void drawTextField(const GfxRenderer& renderer, Rect rect, const int textWidth, bool cursorMode = false,
                              int contentStartX = 0, int contentWidth = 0) const;
-  virtual void drawKeyboardKey(const GfxRenderer& renderer, Rect rect, const char* label, const bool isSelected,
-                               const char* secondaryLabel = nullptr, KeyboardKeyType keyType = KeyboardKeyType::Normal,
-                               bool inactiveSelection = false) const;
   virtual bool showsFileIcons() const { return false; }
-  // Themes can opt into a compact file-browser row layout (e.g. Minimal) by
-  // returning true here and a custom row height. Defaults keep the standard
-  // list rendering.
   virtual bool usesCompactFileBrowserRows() const { return false; }
   virtual int compactFileBrowserRowHeight(const GfxRenderer&) const { return BaseMetrics::values.listRowHeight; }
   virtual void drawCarouselBorder(GfxRenderer& renderer, Rect coverRect, const std::vector<RecentBook>& recentBooks,
@@ -199,13 +344,8 @@ class BaseTheme {
 
   // Shared constants and helpers for battery drawing (used by all themes)
   static constexpr int batteryPercentSpacing = 4;
-  static constexpr int batteryTopBarHeight = 3;  // 1-px track + 3-px fill overlap (fill extends downward)
-  static void drawBatteryOutline(const GfxRenderer& renderer, int x, int y, int battWidth, int rectHeight);
-  static void drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX, int boltY);
-  // Top-edge battery indicator: a thin 1-px track at y=0 spanning the body-text
-  // inset, with a 3-px fill extending downward from the track to mark the
-  // current battery percentage. Mirrors the reader progress bar style but
-  // flipped vertically (track on top, fill below) and with the fill direction
-  // reversed (more battery → wider fill on the left).
-  static void drawBatteryTopBar(const GfxRenderer& renderer);
+  static Rect buttonMenuTouchTarget(Rect rowRect, Rect menuRect, bool isLastItem, int rowSpacing);
+  static void drawBatteryOutline(const GfxRenderer& renderer, int x, int y, int battWidth, int rectHeight,
+                                 bool foregroundBlack = true);
+  static void drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX, int boltY, bool foregroundBlack = false);
 };

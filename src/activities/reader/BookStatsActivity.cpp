@@ -1,500 +1,599 @@
 #include "BookStatsActivity.h"
 
-#include <Bitmap.h>
-#include <FsHelpers.h>
-#include <GfxRenderer.h>
-#include <HalStorage.h>
 #include <I18n.h>
-#include <Logging.h>
 
-#include <algorithm>
-#include <cmath>
-#include <cstdint>
-#include <functional>
-#include <string>
-
+#include "BookStatsView.h"
+#include "EpubReaderMenuModel.h"
+#include "FilenameFontSystem.h"
 #include "MappedInputManager.h"
-#include "RecentBooksStore.h"
-#include "activities/home/RecentBookProgress.h"
+#include "activities/network/StatsUploadActivity.h"
+#include "activities/util/ConfirmationActivity.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
-#include "fontIds.h"
-#include "util/ProgressRingUtil.h"
+#include "network/ReadingSyncUpload.h"
+#include "sync/BookSyncFile.h"
+#include "sync/SyncPending.h"
+#include "util/InputReleaseGuard.h"
 
 namespace {
 
-// Mirror of the cache-path convention used elsewhere in the firmware
-// (HomeActivity, Epub.h:42, Xtc.h:52, Txt.cpp:94). Stats files live at
-// <cachePath>/stats.bin.
-std::string statsCachePathFor(const std::string& bookPath) {
-  const std::size_t h = std::hash<std::string>{}(bookPath);
-  if (FsHelpers::hasEpubExtension(bookPath)) return "/.crosspoint/epub_" + std::to_string(h);
-  if (FsHelpers::hasXtcExtension(bookPath)) return "/.crosspoint/xtc_" + std::to_string(h);
-  return "/.crosspoint/txt_" + std::to_string(h);
+void drawPageIndicators(const GfxRenderer& renderer, const int currentPage, const int totalPages) {
+  if (totalPages <= 1) {
+    return;
+  }
+
+  constexpr int kDotSize = 8;
+  constexpr int kDotSpacing = 6;
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int totalDotWidth = totalPages * kDotSize + (totalPages - 1) * kDotSpacing;
+  const int dotsStartX = (renderer.getScreenWidth() - totalDotWidth) / 2;
+  const int dotY = renderer.getScreenHeight() - UITheme::getButtonHintsReserve(renderer) - metrics.verticalSpacing - 4;
+  for (int pageIndex = 0; pageIndex < totalPages; ++pageIndex) {
+    const int dotX = dotsStartX + pageIndex * (kDotSize + kDotSpacing);
+    if (pageIndex == currentPage) {
+      renderer.fillRect(dotX, dotY, kDotSize, kDotSize, true);
+    } else {
+      renderer.drawRect(dotX, dotY, kDotSize, kDotSize, true);
+    }
+  }
 }
 
 }  // namespace
 
-BookStatsActivity::BookStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                     const std::string& bookPath, const std::string& title,
-                                     const std::string& coverBmpPath, const BookReadingStats& stats,
-                                     const GlobalReadingStats& globalStats, bool backToHome)
+BookStatsActivity::BookStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& title,
+                                     const std::string& bookCachePath, const BookReadingStats& stats,
+                                     const float progressPercent, const bool hasEstimatedTimeLeft,
+                                     const uint32_t estimatedTimeLeftSeconds, const GlobalReadingStats& globalStats,
+                                     const bool returnToHomeOnExit)
     : Activity("BookStats", renderer, mappedInput),
-      initialBookPath(bookPath),
-      initialBookTitle(title),
-      initialCoverBmpPath(coverBmpPath),
-      initialStats(stats),
+      bookTitle(title),
+      bookCachePath(bookCachePath),
+      stats(stats),
+      savedCompleted(stats.isCompleted),
       globalStats(globalStats),
-      backToHome(backToHome) {}
+      returnToHomeOnExit(returnToHomeOnExit),
+      progressPercent(progressPercent),
+      hasEstimatedTimeLeft(hasEstimatedTimeLeft),
+      estimatedTimeLeftSeconds(estimatedTimeLeftSeconds) {}
 
-void BookStatsActivity::buildNavList() {
-  nav.clear();
-  const auto& books = RECENT_BOOKS.getBooks();
-  for (const auto& b : books) {
-    const auto bookStats = BookReadingStats::load(statsCachePathFor(b.path));
-    if (bookStats.sessionCount > 0) {
-      nav.push_back({b.path, b.title, b.author, b.coverBmpPath});
-    }
-  }
-  bool found = false;
-  for (size_t i = 0; i < nav.size(); ++i) {
-    if (!initialBookPath.empty() && nav[i].path == initialBookPath) {
-      found = true;
-      currentIndex = static_cast<int>(i);
-      break;
-    }
-  }
-  if (!found) {
-    // Author isn't passed via the constructor; if the initial book isn't in
-    // RECENT_BOOKS we just leave it blank rather than widening scope.
-    nav.insert(nav.begin(), {initialBookPath, initialBookTitle, std::string{}, initialCoverBmpPath});
-    currentIndex = 0;
+BookStatsActivity::BookStatsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const std::string& title,
+                                     const std::string& bookCachePath, const BookReadingStats& stats,
+                                     const float progressPercent, const bool hasEstimatedTimeLeft,
+                                     const uint32_t estimatedTimeLeftSeconds, const GlobalReadingStats& globalStats,
+                                     const GlobalReadingStats& allDevicesStats, const bool returnToHomeOnExit)
+    : Activity("BookStats", renderer, mappedInput),
+      bookTitle(title),
+      bookCachePath(bookCachePath),
+      stats(stats),
+      savedCompleted(stats.isCompleted),
+      globalStats(globalStats),
+      allDevicesStats(allDevicesStats),
+      showAllDevicesStats(true),
+      returnToHomeOnExit(returnToHomeOnExit),
+      progressPercent(progressPercent),
+      hasEstimatedTimeLeft(hasEstimatedTimeLeft),
+      estimatedTimeLeftSeconds(estimatedTimeLeftSeconds) {}
+
+void BookStatsActivity::refreshAllDevicesStats() {
+  if (showAllDevicesStats) {
+    allDevicesStats = GlobalReadingStats::loadAggregated(globalStats);
   }
 }
 
-void BookStatsActivity::loadCurrent(int index) {
-  if (nav.empty()) return;
-  const int n = static_cast<int>(nav.size());
-  while (index < 0) index += n;
-  while (index >= n) index -= n;
-  currentIndex = index;
-
-  const auto& e = nav[currentIndex];
-  currentBookPath = e.path;
-  currentTitle = e.title;
-  currentAuthor = e.author;
-  currentCoverBmpPath = e.coverBmpPath;
-
-  if (useInitialStats && !initialBookPath.empty() && e.path == initialBookPath) {
-    currentStats = initialStats;
-  } else {
-    currentStats = BookReadingStats::load(statsCachePathFor(e.path));
-    useInitialStats = false;
+void BookStatsActivity::loadDailySummary() {
+  dailySummary = {};
+  if (!halClock.isAvailable()) {
+    return;
+  }
+  ReadingStatsDateTime now;
+  if (!getCurrentLocalDailyReadingDateTime(now)) {
+    LOG_DBG("BookStats", "No local date for daily reading time");
+    return;
   }
 
-  // Drive the title-row progress disc. RecentBookProgress::loadPercent reads
-  // the per-format progress.bin off SD, so we only run it on book change.
-  RecentBook ringEntry{e.path, e.title, e.author, e.coverBmpPath};
-  currentProgressPercent = RecentBookProgress::loadPercent(ringEntry);
+  dailySummary = DailyReadingStats::summarize(readingStatsDayIndex(now.date));
+}
+
+void BookStatsActivity::saveStats() {
+  if (!didChangeStats || !hasEditableBook()) {
+    return;
+  }
+
+  if (!stats.save(bookCachePath)) {
+    LOG_ERR("BookStats", "Could not save book stats");
+    return;
+  }
+  globalStats.save();
+  if (!syncBookPath.empty()) {
+    SyncPending::mark(syncBookPath, SyncPending::STATS_BIT);
+    // The date editor can mark the book finished (or not) too.
+    if (stats.isCompleted != savedCompleted) BookSyncFile::onFinishedChanged(syncBookPath, stats.isCompleted);
+  }
+  savedCompleted = stats.isCompleted;
+  refreshAllDevicesStats();
+  didChangeStats = false;
+}
+
+void BookStatsActivity::beginDateEditing() {
+  dateEditStatsSnapshot = stats;
+  dateEditGlobalStatsSnapshot = globalStats;
+  didChangeStatsBeforeDateEdit = didChangeStats;
+  dateEditSnapshotValid = true;
+  page = Page::EditDates;
+  requestUpdate();
+}
+
+void BookStatsActivity::finishDateEditing(const bool saveChanges) {
+  if (saveChanges) {
+    saveStats();
+  } else if (dateEditSnapshotValid) {
+    stats = dateEditStatsSnapshot;
+    globalStats = dateEditGlobalStatsSnapshot;
+    didChangeStats = didChangeStatsBeforeDateEdit;
+    setResult(ReadingStatsResult{didChangeStats});
+  }
+
+  dateEditSnapshotValid = false;
+  page = Page::PerBook;
+  requestUpdate();
+}
+
+void BookStatsActivity::cycleEditField() { selectedEditField = (selectedEditField + 1) % 6; }
+
+ReadingStatsDate BookStatsActivity::defaultDateForField(const bool finishedField) const {
+  if (finishedField && stats.finishedDate.isValid()) {
+    return stats.finishedDate;
+  }
+  if (!finishedField && stats.startDate.isValid()) {
+    return stats.startDate;
+  }
+  if (finishedField && stats.startDate.isValid()) {
+    return stats.startDate;
+  }
+  if (!finishedField && stats.finishedDate.isValid()) {
+    return stats.finishedDate;
+  }
+
+  ReadingStatsDateTime now;
+  if (getCurrentLocalReadingStatsDateTime(now)) {
+    return now.date;
+  }
+  return {2000, 1, 1};
+}
+
+void BookStatsActivity::applyCompletedState(const bool completed) {
+  if (stats.isCompleted == completed) {
+    return;
+  }
+
+  stats.isCompleted = completed;
+  if (completed) {
+    globalStats.completedBooks++;
+    if (!stats.finishedDateManual && !stats.finishedDate.isValid()) {
+      ReadingStatsDateTime now;
+      if (getCurrentLocalReadingStatsDateTime(now)) {
+        stats.finishedDate = now.date;
+      }
+    }
+  } else if (globalStats.completedBooks > 0) {
+    globalStats.completedBooks--;
+  }
+}
+
+void BookStatsActivity::normalizeEditedDates(const bool editedFinishedField) {
+  if (!stats.startDate.isValid() || !stats.finishedDate.isValid()) {
+    return;
+  }
+  if (compareReadingStatsDate(stats.finishedDate, stats.startDate) >= 0) {
+    return;
+  }
+
+  if (editedFinishedField) {
+    stats.startDate = stats.finishedDate;
+  } else {
+    stats.finishedDate = stats.startDate;
+  }
+}
+
+void BookStatsActivity::clearEditedDate(const bool finishedField) {
+  ReadingStatsDate& date = finishedField ? stats.finishedDate : stats.startDate;
+  date.clear();
+
+  if (finishedField) {
+    stats.finishedDateManual = false;
+    applyCompletedState(false);
+  } else {
+    stats.startDateManual = false;
+  }
+
+  didChangeStats = true;
+  setResult(ReadingStatsResult{true});
+  requestUpdate();
+}
+
+bool BookStatsActivity::shouldClearDateOnAdjust(const ReadingStatsDate& date, const bool finishedField,
+                                                const int fieldIndex, const int delta) const {
+  if (!date.isValid()) {
+    return false;
+  }
+
+  switch (fieldIndex) {
+    case 0:
+      return (date.month == 1 && delta < 0) || (date.month == 12 && delta > 0);
+    case 1: {
+      const uint8_t monthDays = daysInMonth(date.year, date.month);
+      return (date.day == 1 && delta < 0) || (date.day == monthDays && delta > 0);
+    }
+    case 2:
+      return (date.year == 2000 && delta < 0) || (date.year == 2099 && delta > 0);
+    default:
+      return false;
+  }
+}
+
+void BookStatsActivity::adjustSelectedDateField(const int delta) {
+  const bool finishedField = selectedEditField >= 3;
+  ReadingStatsDate& date = finishedField ? stats.finishedDate : stats.startDate;
+  const int fieldIndex = selectedEditField % 3;
+
+  if (shouldClearDateOnAdjust(date, finishedField, fieldIndex, delta)) {
+    clearEditedDate(finishedField);
+    return;
+  }
+
+  if (!date.isValid()) {
+    date = defaultDateForField(finishedField);
+  }
+
+  switch (fieldIndex) {
+    case 0: {
+      int month = static_cast<int>(date.month) + delta;
+      while (month < 1) {
+        month += 12;
+      }
+      while (month > 12) {
+        month -= 12;
+      }
+      date.month = static_cast<uint8_t>(month);
+      break;
+    }
+    case 1: {
+      const int monthDays = daysInMonth(date.year, date.month);
+      int day = static_cast<int>(date.day) + delta;
+      while (day < 1) {
+        day += monthDays;
+      }
+      while (day > monthDays) {
+        day -= monthDays;
+      }
+      date.day = static_cast<uint8_t>(day);
+      break;
+    }
+    case 2: {
+      int year = static_cast<int>(date.year) + delta;
+      if (year < 2000) {
+        year = 2099;
+      } else if (year > 2099) {
+        year = 2000;
+      }
+      date.year = static_cast<uint16_t>(year);
+      break;
+    }
+  }
+
+  const uint8_t monthDays = daysInMonth(date.year, date.month);
+  if (date.day > monthDays) {
+    date.day = monthDays;
+  }
+
+  if (finishedField) {
+    stats.finishedDateManual = true;
+    applyCompletedState(true);
+  } else {
+    stats.startDateManual = true;
+  }
+  normalizeEditedDates(finishedField);
+
+  didChangeStats = true;
+  setResult(ReadingStatsResult{true});
+  requestUpdate();
 }
 
 void BookStatsActivity::onEnter() {
   Activity::onEnter();
-  buildNavList();
-  loadCurrent(currentIndex);
+  {
+    RenderLock lock(*this);
+    filenameFontSystem.ensureLoaded(renderer);
+  }
+  ignoreInitialBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
+  ignoreInitialConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+  ignoreInitialPowerRelease = mappedInput.isPressed(MappedInputManager::Button::Power);
+  if (bookCachePath.empty()) page = Page::ThisDevice;
+  loadDailySummary();
+  previousOrientation = renderer.getOrientation();
+  renderer.setOrientation(GfxRenderer::Orientation::Portrait);
   requestUpdate();
 }
 
-void BookStatsActivity::loop() {
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    finish();
+void BookStatsActivity::onExit() {
+  saveStats();
+  renderer.setOrientation(previousOrientation);
+  Activity::onExit();
+}
+
+void BookStatsActivity::exitStatsActivity() {
+  if (returnToHomeOnExit) {
+    onGoHome();
     return;
   }
-  // Confirm opens the book currently in view. onSelectBook → goToReader →
-  // replaceActivity clears the whole stack (including the parent that
-  // opened us via startActivityForResult). The reader exits to a fresh
-  // HomeActivity, and because opening a book bumps it to RECENT_BOOKS[0],
-  // the next time the user opens Reading Stats from Home it'll show the
-  // just-opened book first — same "current book" behavior the carousel
-  // already gives.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    if (!currentBookPath.empty() && Storage.exists(currentBookPath.c_str())) {
-      LOG_DBG("BSA", "Opening book from stats: %s", currentBookPath.c_str());
-      onSelectBook(currentBookPath);
+
+  finish();
+}
+
+bool BookStatsActivity::showNextStatsPage() {
+  if (page == Page::PerBook) {
+    page = Page::ThisDevice;
+    requestUpdate();
+    return true;
+  }
+
+  if (page == Page::ThisDevice && showAllDevicesStats) {
+    page = Page::AllDevices;
+    requestUpdate();
+    return true;
+  }
+
+  return false;
+}
+
+bool BookStatsActivity::showPreviousStatsPage() {
+  if (page == Page::AllDevices) {
+    page = Page::ThisDevice;
+    requestUpdate();
+    return true;
+  }
+
+  if (page == Page::ThisDevice) {
+    page = Page::PerBook;
+    requestUpdate();
+    return true;
+  }
+
+  return false;
+}
+
+bool BookStatsActivity::selectEditFieldFromTouchTarget(const int touchTarget) {
+  if (touchTarget < BookStatsTouchTarget::DateFieldBase ||
+      touchTarget >= BookStatsTouchTarget::DateFieldBase + BookStatsTouchTarget::DateFieldCount) {
+    return false;
+  }
+
+  const int newEditField = touchTarget - BookStatsTouchTarget::DateFieldBase;
+  if (selectedEditField != newEditField) {
+    selectedEditField = newEditField;
+    requestUpdate();
+  }
+  return true;
+}
+
+bool BookStatsActivity::canSyncReadingStats() const { return ReadingSyncUpload::canSyncReadingStats(); }
+
+void BookStatsActivity::startSyncReadingStats() {
+  // Ask here so Cancel returns to these stats instead of an already-closed reader.
+  auto confirm = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_SYNC_READING_STATS),
+                                                         tr(STR_SYNC_READING_STATS_CONFIRM), true);
+  if (!confirm) {
+    LOG_ERR("BookStats", "Cannot allocate Sync Reading Stats confirmation");
+    return;
+  }
+  startActivityForResult(std::move(confirm), [this](const ActivityResult& result) {
+    if (result.isCancelled) {
+      requestUpdate();
       return;
     }
-  }
-  // Right + Down → next book; Left + Up → previous book. Side buttons
-  // mirror the bottom rocker so either pair cycles books.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Right) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Down)) {
-    if (nav.size() > 1) {
-      loadCurrent(currentIndex + 1);
+    auto sync = makeUniqueNoThrow<StatsUploadActivity>(renderer, mappedInput, std::string{},
+                                                       StatsUploadActivity::Scope::ReadingStats, true);
+    if (!sync) {
+      LOG_ERR("BookStats", "Cannot allocate Sync Reading Stats activity");
       requestUpdate();
+      return;
     }
+    // Only a reader underneath is a screen to come back to; Home is the default anyway.
+    if (activityManager.isReaderActivity())
+      sync->setReturnToBook(activityManager.getCurrentBookPath(),
+                            static_cast<uint8_t>(EpubReaderMenuAction::READING_STATS));
+    saveStats();
+    // Close normally first: the parent (often the reader) imports these stats
+    // edits in its result handler before the sync replaces the stack.
+    activityManager.replaceAfterReturn(std::move(sync));
+    finish();
+  });
+}
+
+void BookStatsActivity::loop() {
+  if (InputReleaseGuard::consumeInitialRelease(mappedInput, MappedInputManager::Button::Back,
+                                               ignoreInitialBackRelease) ||
+      InputReleaseGuard::consumeInitialRelease(mappedInput, MappedInputManager::Button::Power,
+                                               ignoreInitialPowerRelease) ||
+      InputReleaseGuard::consumeInitialRelease(mappedInput, MappedInputManager::Button::Confirm,
+                                               ignoreInitialConfirmRelease)) {
+    return;
   }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Left) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Up)) {
-    if (nav.size() > 1) {
-      loadCurrent(currentIndex - 1);
-      requestUpdate();
+
+  if (TouchHeaderBackButton::wasTapped(mappedInput, TouchHeaderBackButton::compactHeaderRect(renderer))) {
+    if (page == Page::EditDates) {
+      finishDateEditing(true);
+    } else {
+      exitStatsActivity();
     }
+    return;
+  }
+  int syncTarget = -1;
+  const bool syncPage = usesNoRtcSingleScreenLayout() || page == Page::ThisDevice;
+  if (syncPage && canSyncReadingStats() && mappedInput.wasItemTapped(syncTarget) &&
+      syncTarget == BookStatsTouchTarget::SyncAll) {
+    startSyncReadingStats();
+    return;
+  }
+
+  if (usesNoRtcSingleScreenLayout()) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      mappedInput.suppressNextBackRelease();
+      exitStatsActivity();
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      mappedInput.suppressNextConfirmRelease();
+      if (canSyncReadingStats()) {
+        startSyncReadingStats();
+        return;
+      }
+      exitStatsActivity();
+      return;
+    }
+    return;
+  }
+
+  const bool upOrLeftPressed = mappedInput.wasPressed(MappedInputManager::Button::Up) ||
+                               mappedInput.wasPressed(MappedInputManager::Button::Left);
+  const bool downOrRightPressed = mappedInput.wasPressed(MappedInputManager::Button::Down) ||
+                                  mappedInput.wasPressed(MappedInputManager::Button::Right);
+
+  if (page == Page::EditDates) {
+    int touchedTarget = -1;
+    if (mappedInput.wasItemTouchedDown(touchedTarget) && selectEditFieldFromTouchTarget(touchedTarget)) {
+      return;
+    }
+    int tappedTarget = -1;
+    if (mappedInput.wasItemTapped(tappedTarget)) {
+      if (selectEditFieldFromTouchTarget(tappedTarget)) {
+        return;
+      }
+      if (tappedTarget == BookStatsTouchTarget::DateAdjustUp) {
+        adjustSelectedDateField(1);
+        return;
+      }
+      if (tappedTarget == BookStatsTouchTarget::DateAdjustDown) {
+        adjustSelectedDateField(-1);
+        return;
+      }
+      if (tappedTarget == BookStatsTouchTarget::DateSave) {
+        finishDateEditing(true);
+        return;
+      }
+      if (tappedTarget == BookStatsTouchTarget::DateCancel) {
+        finishDateEditing(false);
+        return;
+      }
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finishDateEditing(true);
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      cycleEditField();
+      requestUpdate();
+      return;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Up) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Left)) {
+      adjustSelectedDateField(-1);
+      return;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Down) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Right)) {
+      adjustSelectedDateField(1);
+      return;
+    }
+    return;
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    mappedInput.suppressNextBackRelease();
+    exitStatsActivity();
+    return;
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    mappedInput.suppressNextConfirmRelease();
+    if (page == Page::PerBook && hasEditableBook()) {
+      beginDateEditing();
+      return;
+    }
+    if (page == Page::ThisDevice && canSyncReadingStats()) {
+      startSyncReadingStats();
+      return;
+    }
+    exitStatsActivity();
+    return;
+  }
+
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe == MappedInputManager::SwipeDir::Left && showNextStatsPage()) {
+    return;
+  }
+  if (swipe == MappedInputManager::SwipeDir::Right) {
+    if (!showPreviousStatsPage()) {
+      exitStatsActivity();
+    }
+    return;
+  }
+
+  if (page == Page::PerBook) {
+    int touchedTarget = -1;
+    if (hasEditableBook() && mappedInput.wasItemTapped(touchedTarget) &&
+        touchedTarget == BookStatsTouchTarget::StartedDaysStat) {
+      beginDateEditing();
+      return;
+    }
+    if (hasEditableBook() && upOrLeftPressed) {
+      beginDateEditing();
+      return;
+    }
+    if (downOrRightPressed) {
+      showNextStatsPage();
+      return;
+    }
+    return;
+  }
+
+  if (upOrLeftPressed) {
+    showPreviousStatsPage();
+    return;
+  }
+
+  if (page == Page::ThisDevice && showAllDevicesStats && downOrRightPressed) {
+    showNextStatsPage();
   }
 }
 
 void BookStatsActivity::render(RenderLock&&) {
-  renderer.clearScreen();
-
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const int screenWidth = renderer.getScreenWidth();
-
-  // ─── Page-level layout constants ─────────────────────────────────────────
-  // Print-style: typography only. No boxes, outlines, dividers.
-  constexpr int margin = 16;
-  const int contentX = margin;
-  const int contentRight = screenWidth - margin;
-  const int contentW = screenWidth - 2 * margin;
-
-  // ─── Header (selected book title + battery; replaces the static "Reading
-  //     Stats" heading. The duplicate per-book title that used to sit under
-  //     the cover is gone — folding it into the header reclaims a UI_12 line
-  //     plus its 10-px gap so the stat grids shift up.) ─────────────────────
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, screenWidth, metrics.headerHeight}, "");
-  {
-    const int titleX = metrics.contentSidePadding;
-    // Title shifted up 1 px from the LyraTheme default (+3) — visually the
-    // text was sitting closer to the underline than to the battery bar above
-    // it. drawText interprets `y` as the top of the bbox, but ascender +
-    // descender + leading make the visible glyph center sit slightly below
-    // that, so a -1 nudge brings the optical center to the middle.
-    const int titleY = metrics.topPadding + metrics.batteryBarHeight + 2;
-
-    // Pie-style progress ring on the right edge, mirrored padding from the
-    // right of the screen so it sits opposite the title's left padding.
-    // Center against the line (advanceY) rather than the ascender so the
-    // ring's optical center matches the text. Diameter +4, band +2 → 7-px.
-    const int lineH = renderer.getLineHeight(UI_12_FONT_ID);
-    const int discRadius = std::max(6, (lineH - 2) / 2 + 1);
-    constexpr int kDiscGap = 6;  // breathing room between text and disc
-    const int discRightEdge = screenWidth - metrics.contentSidePadding;
-    const int discCx = discRightEdge - discRadius;
-    const int discCy = titleY + lineH / 2;
-    ProgressRingUtil::drawProgressRing(renderer, discCx, discCy, discRadius, currentProgressPercent);
-
-    // Keep the title/author starting at contentSidePadding (unchanged). Just
-    // pull the text-width budget in by the disc footprint so long titles can't
-    // truncate into the disc.
-    const int budget = (screenWidth - 2 * metrics.contentSidePadding) - (2 * discRadius + kDiscGap);
-    constexpr int gap = 12;  // separation between title and author
-
-    const char* headerTitle = currentTitle.empty() ? tr(STR_READING_STATS) : currentTitle.c_str();
-    const bool hasAuthor = !currentAuthor.empty();
-    const int authorRawW =
-        hasAuthor ? renderer.getTextWidth(UI_12_FONT_ID, currentAuthor.c_str(), EpdFontFamily::REGULAR) : 0;
-    const int authorReserved = hasAuthor ? (gap + authorRawW) : 0;
-    // Reserve at least 1/3 of the budget for the title so a very long author
-    // name can't squeeze the title down to 0 px (in which case the author
-    // would visually span the whole row and the title would vanish). Author
-    // gets truncated instead. When the author is short, the title still
-    // expands to fill whatever space the author doesn't use.
-    const int titleMinW = hasAuthor ? (budget / 3) : 0;
-    const int titleMaxW = std::min(budget, std::max(titleMinW, budget - authorReserved));
-
-    const std::string truncTitle = renderer.truncatedText(UI_12_FONT_ID, headerTitle, titleMaxW, EpdFontFamily::BOLD);
-    const int truncTitleW = renderer.getTextWidth(UI_12_FONT_ID, truncTitle.c_str(), EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, titleX, titleY, truncTitle.c_str(), true, EpdFontFamily::BOLD);
-
-    if (hasAuthor) {
-      const int authorMaxW = std::max(0, budget - truncTitleW - gap);
-      if (authorMaxW > 20) {
-        const std::string truncAuthor =
-            renderer.truncatedText(UI_12_FONT_ID, currentAuthor.c_str(), authorMaxW, EpdFontFamily::REGULAR);
-        renderer.drawText(UI_12_FONT_ID, titleX + truncTitleW + gap, titleY, truncAuthor.c_str(), true);
-      }
-    }
+  if (usesNoRtcSingleScreenLayout()) {
+    renderNoRtcCombinedStatsPage(renderer, &mappedInput, bookTitle, stats, progressPercent, hasEstimatedTimeLeft,
+                                 estimatedTimeLeftSeconds, globalStats,
+                                 showAllDevicesStats ? &allDevicesStats : nullptr, true, canSyncReadingStats());
+    renderer.displayBuffer();
+    return;
   }
 
-  // Cursor that walks down the page; each section advances it.
-  int y = metrics.topPadding + metrics.headerHeight + 18;  // 18px below the screen title
-
-  // ─── Section 1: Cover (no border, no rounded corners, raw bitmap) ────────
-  // Aspect-fit within (448 × 280) and center horizontally. If no cached
-  // cover thumb is available we draw nothing and let the rest of the page
-  // shift up (no placeholder).
-  // Bitmap fits inside (444 × 236); a 3px black border is drawn just
-  // outside it (matches the selected-book border thickness in the Recent
-  // Books grid), so the visual footprint (bitmap + border) is (450 × 242).
-  constexpr int kCoverMaxW = 444;
-  // 236 → 280 to use the room recovered from the menu shift-up. Real covers
-  // are aspect-fit, so a 0.667-aspect book renders ~187 wide × 280 tall here
-  // (was 158×236) — a noticeable size bump without crowding the peeks.
-  constexpr int kCoverMaxH = 280;
-  constexpr int kCoverBorder = 3;
-  // Tighter gap (was 14) so the per-book stat grid hugs the cover.
-  constexpr int kCoverGapBottom = 8;
-
-  if (!currentCoverBmpPath.empty()) {
-    const std::string thumbPath = UITheme::getCoverThumbPath(currentCoverBmpPath, metrics.homeCoverHeight);
-    if (Storage.exists(thumbPath.c_str())) {
-      FsFile file;
-      if (Storage.openFileForRead("STATS", thumbPath, file)) {
-        Bitmap bmp(file);
-        if (bmp.parseHeaders() == BmpReaderError::Ok && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
-          const int srcW = bmp.getWidth();
-          const int srcH = bmp.getHeight();
-          const float fitScale = std::min(static_cast<float>(kCoverMaxW) / static_cast<float>(srcW),
-                                          static_cast<float>(kCoverMaxH) / static_cast<float>(srcH));
-          // Box dimensions to pass to drawBitmap (its scale = min of these
-          // ratios). drawBitmap renders into floor((srcDim - 1) * scale) + 1
-          // pixels per dimension — which can be 1 px shorter than the box on
-          // either axis depending on rounding of srcW/srcH. We compute the
-          // actual rendered dimensions and tight-wrap the border to those,
-          // so books with slightly different aspect ratios get a snug border.
-          const int awBox = std::min(kCoverMaxW, static_cast<int>(std::round(srcW * fitScale)));
-          const int ahBox = std::min(kCoverMaxH, static_cast<int>(std::round(srcH * fitScale)));
-          const float actualScale = std::min(static_cast<float>(awBox) / static_cast<float>(srcW),
-                                             static_cast<float>(ahBox) / static_cast<float>(srcH));
-          const int aw = static_cast<int>(std::floor((srcW - 1) * actualScale)) + 1;
-          const int ah = static_cast<int>(std::floor((srcH - 1) * actualScale)) + 1;
-          // Bitmap shifted down by kCoverBorder so the border-top aligns
-          // with the section's starting y. Border drawn as four fillRect
-          // strips that hug the bitmap's actual rendered footprint.
-          const int bx = (screenWidth - aw) / 2;
-          const int by = y + kCoverBorder;
-          renderer.drawBitmap(bmp, bx, by, awBox, ahBox);
-          renderer.fillRect(bx - kCoverBorder, by - kCoverBorder, aw + 2 * kCoverBorder, kCoverBorder, true);  // top
-          renderer.fillRect(bx - kCoverBorder, by + ah, aw + 2 * kCoverBorder, kCoverBorder, true);            // bottom
-          renderer.fillRect(bx - kCoverBorder, by, kCoverBorder, ah, true);                                    // left
-          renderer.fillRect(bx + aw, by, kCoverBorder, ah, true);                                              // right
-
-          // ─── Prev / next book peeks (cyclic; only when nav has ≥ 2 books) ──
-          // Peeks are flush against the screen's left and right edges. Peek
-          // bitmap is scaled to 85% of the current cover's height (so its
-          // aspect-correct width is 85% too), vertically centered against
-          // the current cover. Each peek gets a 2 px black border just
-          // outside its bitmap — the inside-facing edge plus top/bottom are
-          // visible; the outside edge falls off-screen and harmlessly clips.
-          // A bold white chevron with a 1 px black halo is layered on top.
-          if (nav.size() >= 2) {
-            constexpr int peekW = 64;
-            constexpr int peekBorder = 1;  // thinner border on edge peeks (main cover keeps 2 px)
-            const int ph = (ah * 85) / 100;
-            const int peekY = by + (ah - ph) / 2;
-
-            auto drawChevron = [&](int cx, int cy, bool pointLeft) {
-              constexpr int chHalfW = 7;
-              constexpr int chHalfH = 12;
-              const int x1 = pointLeft ? cx + chHalfW : cx - chHalfW;
-              const int x2 = pointLeft ? cx - chHalfW : cx + chHalfW;
-              // Black outline (5 px) — outer halo.
-              renderer.drawLine(x1, cy - chHalfH, x2, cy, 5, true);
-              renderer.drawLine(x2, cy, x1, cy + chHalfH, 5, true);
-              // White core (3 px) on top — leaves 1 px black on each side.
-              renderer.drawLine(x1, cy - chHalfH, x2, cy, 3, false);
-              renderer.drawLine(x2, cy, x1, cy + chHalfH, 3, false);
-            };
-
-            auto drawPeek = [&](bool isLeft, const std::string& adjCoverPath) {
-              const int peekX = isLeft ? 0 : (screenWidth - peekW);
-
-              bool drawnFromBitmap = false;
-              if (!adjCoverPath.empty()) {
-                const std::string adjThumb = UITheme::getCoverThumbPath(adjCoverPath, metrics.homeCoverHeight);
-                if (Storage.exists(adjThumb.c_str())) {
-                  FsFile adjFile;
-                  if (Storage.openFileForRead("STATS", adjThumb, adjFile)) {
-                    Bitmap adjBmp(adjFile);
-                    if (adjBmp.parseHeaders() == BmpReaderError::Ok && adjBmp.getWidth() > 0 &&
-                        adjBmp.getHeight() > 0) {
-                      const int aSrcW = adjBmp.getWidth();
-                      const int aSrcH = adjBmp.getHeight();
-                      const int aScaledW = (ph * aSrcW) / aSrcH;
-                      // Position so the inside-facing edge of the adjacent
-                      // cover lands on the inside-facing edge of the peek.
-                      // Bleed past the screen edge is clipped by drawBitmap.
-                      const int adjX = isLeft ? (peekX + peekW - aScaledW) : peekX;
-                      renderer.drawBitmap(adjBmp, adjX, peekY, aScaledW, ph);
-                      drawnFromBitmap = true;
-
-                      // 1 px black border around the peek. Outside-facing
-                      // edge clips off-screen; we emit it anyway for
-                      // symmetry with the main cover.
-                      renderer.fillRect(peekX - peekBorder, peekY - peekBorder, peekW + 2 * peekBorder, peekBorder,
-                                        true);  // top
-                      renderer.fillRect(peekX - peekBorder, peekY + ph, peekW + 2 * peekBorder, peekBorder,
-                                        true);                                             // bottom
-                      renderer.fillRect(peekX - peekBorder, peekY, peekBorder, ph, true);  // left
-                      renderer.fillRect(peekX + peekW, peekY, peekBorder, ph, true);       // right
-                    }
-                    adjFile.close();
-                  }
-                }
-              }
-              if (!drawnFromBitmap) {
-                renderer.fillRect(peekX, peekY, peekW, ph, true);  // solid dark fallback
-              }
-
-              drawChevron(peekX + peekW / 2, peekY + ph / 2, isLeft);
-            };
-
-            const int n = static_cast<int>(nav.size());
-            const int prevIdx = (currentIndex - 1 + n) % n;
-            const int nextIdx = (currentIndex + 1) % n;
-            drawPeek(true, nav[prevIdx].coverBmpPath);
-            drawPeek(false, nav[nextIdx].coverBmpPath);
-          }
-
-          y += ah + 2 * kCoverBorder + kCoverGapBottom;
-        }
-        file.close();
-      }
-    }
+  switch (page) {
+    case Page::PerBook:
+      renderPerBookStatsPage(renderer, &mappedInput, bookTitle, stats, progressPercent, hasEstimatedTimeLeft,
+                             estimatedTimeLeftSeconds, true, hasEditableBook(), true);
+      break;
+    case Page::ThisDevice:
+      renderGlobalStatsPage(renderer, &mappedInput, tr(STR_STATS_THIS_DEVICE_SCREEN), globalStats, true,
+                            showAllDevicesStats, &dailySummary, canSyncReadingStats());
+      break;
+    case Page::AllDevices:
+      renderGlobalStatsPage(renderer, &mappedInput, tr(STR_STATS_ALL_DEVICES_SCREEN), allDevicesStats, true, false);
+      break;
+    case Page::EditDates:
+      renderEditBookDatesPage(renderer, &mappedInput, bookTitle, stats, selectedEditField, true);
+      break;
   }
-
-  // ─── Typography ──────────────────────────────────────────────────────────
-  //   book title       = UI_12 BOLD       (largest body text — primary landmark)
-  //   author           = SMALL regular    (visually secondary under the title)
-  //   "All Books"      = UI_12 BOLD       (clear section heading)
-  //   stat value       = UI_10 BOLD       (centered in cell — slightly smaller than v3 to fit the page)
-  //   stat label       = SMALL regular    (centered, sits below value)
-  const int ui12Lh = renderer.getLineHeight(UI_12_FONT_ID);
-  // Stat values bumped UI_10 → UI_12: matches the title weight/size and reads
-  // less cramped now that we have the vertical headroom for the taller cells.
-  const int valueLh = renderer.getLineHeight(UI_12_FONT_ID);
-  const int smallLh = renderer.getLineHeight(SMALL_FONT_ID);
-
-  // Section 2 (the duplicate centered book title) used to sit here. It was
-  // dropped because the page header already shows the same title; the stat
-  // grid below now starts directly under the cover gap.
-
-  // ─── Stat grid helper ────────────────────────────────────────────────────
-  // 3 equal-width columns spanning contentW (~149 px each on a 480 px screen).
-  // Each cell stacks: bold value, 6 px gap, small regular label, both
-  // horizontally centered. 10 px padding above and below the value/label
-  // pair keeps the grid tight.
-  // If the last row contains fewer than gridColumns stats, that row's cells
-  // widen to evenly divide contentW so the partial row reads centered (the
-  // 5-stat per-book grid → row 2 has 2 cells × 224 px instead of 2 cells ×
-  // 149 px stuck to the left).
-  constexpr int gridColumns = 3;
-  const int gridFullColW = contentW / gridColumns;
-  constexpr int gridValueLabelGap = 6;
-  constexpr int gridRowPadTop = 10;
-  constexpr int gridRowPadBottom = 10;
-  const int gridRowH = gridRowPadTop + valueLh + gridValueLabelGap + smallLh + gridRowPadBottom;
-
-  auto drawStatGrid = [&](int gridY, std::initializer_list<std::pair<const char*, const char*>> stats) -> int {
-    const int total = static_cast<int>(stats.size());
-    const int totalRows = (total + gridColumns - 1) / gridColumns;
-    int i = 0;
-    for (const auto& kv : stats) {
-      const char* label = kv.first;
-      const char* value = kv.second;
-      const int col = i % gridColumns;
-      const int row = i / gridColumns;
-
-      // Cells keep the full-row width even when the last row is partial; we
-      // just center the partial row by offsetting its left edge so the cells
-      // sit close together rather than spread to the screen edges.
-      int cellsInRow = gridColumns;
-      if (row == totalRows - 1) cellsInRow = total - row * gridColumns;
-      const int rowOffsetX = (contentW - cellsInRow * gridFullColW) / 2;
-      const int cellW = gridFullColW;
-
-      const int cellX = contentX + rowOffsetX + col * cellW;
-      const int cellY = gridY + row * gridRowH;
-      const int valueY = cellY + gridRowPadTop;
-      const int labelY = valueY + valueLh + gridValueLabelGap;
-
-      const int vw = renderer.getTextWidth(UI_12_FONT_ID, value, EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, cellX + (cellW - vw) / 2, valueY, value, true, EpdFontFamily::BOLD);
-
-      const int lw = renderer.getTextWidth(SMALL_FONT_ID, label);
-      renderer.drawText(SMALL_FONT_ID, cellX + (cellW - lw) / 2, labelY, label, true);
-      ++i;
-    }
-    return gridY + totalRows * gridRowH;
-  };
-
-  // ─── Section 2 (continued): per-book grid ────────────────────────────────
-  // 5 stats — Sessions, Reading Time, Pages Turned, Avg Session, Pages/Min.
-  // 3-col grid: row 1 fully populated, row 2's last cell stays empty.
-  char sessionsBuf[16];
-  char timeBuf[24];
-  char pagesBuf[16];
-  char avgBuf[24];
-  char ppmBuf[8];
-  snprintf(sessionsBuf, sizeof(sessionsBuf), "%u", static_cast<unsigned>(currentStats.sessionCount));
-  BookReadingStats::formatDuration(currentStats.totalReadingSeconds, timeBuf, sizeof(timeBuf));
-  snprintf(pagesBuf, sizeof(pagesBuf), "%lu", static_cast<unsigned long>(currentStats.totalPagesTurned));
-  {
-    const uint32_t avgSecs =
-        currentStats.sessionCount > 0 ? currentStats.totalReadingSeconds / currentStats.sessionCount : 0;
-    BookReadingStats::formatDuration(avgSecs, avgBuf, sizeof(avgBuf));
+  if (page != Page::EditDates) {
+    drawPageIndicators(renderer, static_cast<int>(page), showAllDevicesStats ? 3 : 2);
   }
-  if (currentStats.totalReadingSeconds > 60) {
-    const float ppm = static_cast<float>(currentStats.totalPagesTurned) * 60.0f /
-                      static_cast<float>(currentStats.totalReadingSeconds);
-    snprintf(ppmBuf, sizeof(ppmBuf), "%.1f", ppm);
-  } else {
-    snprintf(ppmBuf, sizeof(ppmBuf), "0.0");
-  }
-
-  y = drawStatGrid(y, {
-                          {tr(STR_STATS_SESSIONS_LBL), sessionsBuf},
-                          {tr(STR_STATS_TIME_LBL), timeBuf},
-                          {tr(STR_STATS_PAGES_LBL), pagesBuf},
-                          {tr(STR_STATS_AVG_SESSION_LBL), avgBuf},
-                          {tr(STR_STATS_PAGES_PER_MIN), ppmBuf},
-                      });
-
-  // ─── Section 3: All Books (centered heading) ─────────────────────────────
-  // Gap is the only separator — no line, no box.
-  y += 24;
-  {
-    const int hw = renderer.getTextWidth(UI_12_FONT_ID, tr(STR_STATS_ALL_TIME), EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, (screenWidth - hw) / 2, y, tr(STR_STATS_ALL_TIME), true, EpdFontFamily::BOLD);
-  }
-  y += ui12Lh + 4;  // heading sits 4 px above the All Books grid (tighter than before)
-
-  // 6 stats — Sessions, Reading Time, Pages Turned, Avg Session, Pages/Min,
-  // and Books Read (existing STR_STATS_COMPLETED_LBL backing the same data).
-  char gSessionsBuf[16];
-  char gTimeBuf[24];
-  char gPagesBuf[16];
-  char gAvgBuf[24];
-  char gPpmBuf[8];
-  char gCompletedBuf[16];
-  snprintf(gSessionsBuf, sizeof(gSessionsBuf), "%lu", static_cast<unsigned long>(globalStats.totalSessions));
-  BookReadingStats::formatDuration(globalStats.totalReadingSeconds, gTimeBuf, sizeof(gTimeBuf));
-  snprintf(gPagesBuf, sizeof(gPagesBuf), "%lu", static_cast<unsigned long>(globalStats.totalPagesTurned));
-  {
-    const uint32_t globalAvgSecs =
-        globalStats.totalSessions > 0 ? globalStats.totalReadingSeconds / globalStats.totalSessions : 0;
-    BookReadingStats::formatDuration(globalAvgSecs, gAvgBuf, sizeof(gAvgBuf));
-  }
-  if (globalStats.totalReadingSeconds > 60) {
-    const float gppm =
-        static_cast<float>(globalStats.totalPagesTurned) * 60.0f / static_cast<float>(globalStats.totalReadingSeconds);
-    snprintf(gPpmBuf, sizeof(gPpmBuf), "%.1f", gppm);
-  } else {
-    snprintf(gPpmBuf, sizeof(gPpmBuf), "0.0");
-  }
-  snprintf(gCompletedBuf, sizeof(gCompletedBuf), "%lu", static_cast<unsigned long>(globalStats.completedBooks));
-
-  drawStatGrid(y, {
-                      {tr(STR_STATS_SESSIONS_LBL), gSessionsBuf},
-                      {tr(STR_STATS_TIME_LBL), gTimeBuf},
-                      {tr(STR_STATS_PAGES_LBL), gPagesBuf},
-                      {tr(STR_STATS_AVG_SESSION_LBL), gAvgBuf},
-                      {tr(STR_STATS_PAGES_PER_MIN), gPpmBuf},
-                      {tr(STR_STATS_COMPLETED_LBL), gCompletedBuf},
-                  });
-
-  // ─── Button hints ────────────────────────────────────────────────────────
-  const char* prevLbl = nav.size() > 1 ? tr(STR_DIR_PREV) : "";
-  const char* nextLbl = nav.size() > 1 ? tr(STR_DIR_NEXT) : "";
-  const auto labels = mappedInput.mapLabels(backToHome ? tr(STR_HOME) : tr(STR_BACK), tr(STR_OPEN), prevLbl, nextLbl);
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-
   renderer.displayBuffer();
 }

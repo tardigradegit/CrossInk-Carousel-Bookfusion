@@ -1,7 +1,36 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#include <Logging.h>
+#include <XteinkDetect.h>
 
 #include "HalSpiBus.h"
+
+namespace {
+// Some SDK revisions omit the optional Quick Resume baseline restore API.
+// Keep this check dependent on the display type so those revisions still build.
+template <typename Display>
+bool restoreVisibleFrameIfSupported(Display& display) {
+  if constexpr (requires { display.restoreVisibleFrame(); }) {
+    return display.restoreVisibleFrame();
+  }
+  // Older SDK revisions rely on the normal wake refresh instead.
+  return false;
+}
+
+template <typename Display>
+void setReaderRefreshIfSupported(Display& display, bool reading) {
+  if constexpr (requires { display.setReaderRefresh(reading); }) display.setReaderRefresh(reading);
+}
+
+template <typename Display>
+bool retainedGrayscaleOverlayIfSupported(Display& display, uint16_t x, uint16_t y, uint16_t width, uint16_t height,
+                                         bool restore) {
+  if constexpr (requires { display.displayRetainedGrayscaleOverlay(x, y, width, height, restore); }) {
+    return display.displayRetainedGrayscaleOverlay(x, y, width, height, restore);
+  }
+  return false;
+}
+}  // namespace
 
 // Global HalDisplay instance
 HalDisplay display;
@@ -12,23 +41,52 @@ HalDisplay::HalDisplay() : einkDisplay(EPD_SCLK, EPD_MOSI, EPD_CS, EPD_DC, EPD_R
 
 HalDisplay::~HalDisplay() {}
 
-void HalDisplay::begin(bool seamless) {
-  HalSpiBus::Lock spiLock;
-
-  // Set X3-specific panel mode before initializing.
-  if (gpio.deviceIsX3()) {
-    einkDisplay.setDisplayX3();
+void HalDisplay::startBegin() {
+#if !defined(SIMULATOR) && FREEINK_DEVICE_X4PRO
+  if (hardwareReady || beginDone) return;
+  beginDone = xSemaphoreCreateBinaryStatic(&beginDoneStorage);
+  // Initialization uses a temporary 6 KiB stack; it is returned before rendering.
+  if (xTaskCreate(
+          [](void* context) {
+            auto* self = static_cast<HalDisplay*>(context);
+            self->beginHardware();
+            xSemaphoreGive(self->beginDone);
+            vTaskDelete(nullptr);
+          },
+          "displayInit", 6144, this, 1, nullptr) != pdPASS) {
+    beginDone = nullptr;
+    LOG_ERR("HAL", "Display init task unavailable; using synchronous startup");
   }
+#endif
+}
 
+void HalDisplay::beginHardware() {
+  HalSpiBus::Lock spiLock;
+#if !defined(SIMULATOR) && !FREEINK_MCU_C3
+  freeink::applyXteinkDisplayController();
+#endif
+  if (gpio.deviceIsX3()) einkDisplay.setDisplayX3();
   einkDisplay.begin();
+  hardwareReady = true;
+}
 
-  // Request resync after specific wakeup events to ensure clean display state.
-  // Quick Resume sets `seamless` so the panel keeps the pre-sleep image —
-  // requestResync() would otherwise wipe the controller's display RAM and
-  // force the panel to repaint from scratch, defeating the seamless wake.
+void HalDisplay::begin(bool seamless) {
+#ifndef SIMULATOR
+  if (beginDone) {
+    xSemaphoreTake(beginDone, portMAX_DELAY);
+    beginDone = nullptr;
+  }
+#endif
+  if (!hardwareReady) beginHardware();
+  HalSpiBus::Lock spiLock;
   if (seamless) {
+    // Defuse the SDK's X3 _x3InitialFullSyncsRemaining counter (no-op on X4)
+    // so the first paint isn't promoted to FULL (~770ms). Skips the wakeup-
+    // gated requestResync() below for the same reason.
+    einkDisplay.skipInitialResync();
     return;
   }
+  // Request resync after specific wakeup events to ensure clean display state.
   const auto wakeupReason = gpio.getWakeupReason();
   if (wakeupReason == HalGPIO::WakeupReason::PowerButton || wakeupReason == HalGPIO::WakeupReason::AfterFlash ||
       wakeupReason == HalGPIO::WakeupReason::Other) {
@@ -70,6 +128,47 @@ void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen)
   einkDisplay.displayBuffer(convertRefreshMode(mode), turnOffScreen);
 }
 
+void HalDisplay::setInverted(bool inverted) {
+  HalSpiBus::Lock spiLock;
+  einkDisplay.setInverted(inverted);
+}
+
+bool HalDisplay::restoreVisibleFrame() {
+#ifdef SIMULATOR
+  return false;
+#else
+  HalSpiBus::Lock spiLock;
+  return restoreVisibleFrameIfSupported(einkDisplay);
+#endif
+}
+
+void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
+  if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
+    einkDisplay.requestResync(1);
+  }
+
+  einkDisplay.displayBufferAsyncNoShadow(convertRefreshMode(mode));
+}
+
+void HalDisplay::waitRefreshComplete() { einkDisplay.waitRefreshComplete(); }
+#if FREEINK_DEVICE_PICCO
+void HalDisplay::powerOffBetweenFrames() { einkDisplay.powerOffBetweenFrames(); }
+#endif
+
+bool HalDisplay::supportsAsyncRefresh() const { return einkDisplay.supportsAsyncRefresh(); }
+
+HalDisplay::GrayscaleCapabilities HalDisplay::grayscaleCapabilities(GrayscaleMode mode) const {
+  return einkDisplay.grayscaleCapabilities(mode);
+}
+
+bool HalDisplay::supportsAsyncGrayscaleBase() const { return grayscaleCapabilities().asyncBase; }
+
+bool HalDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallback, bool turnOffScreen) {
+  HalSpiBus::Lock spiLock;
+  if (gpio.deviceIsX3() && fallback == HALF_REFRESH) einkDisplay.requestResync(1);
+  return einkDisplay.displayGrayscaleBase(mode, convertRefreshMode(fallback), turnOffScreen);
+}
+
 void HalDisplay::refreshDisplay(HalDisplay::RefreshMode mode, bool turnOffScreen) {
   HalSpiBus::Lock spiLock;
 
@@ -80,6 +179,25 @@ void HalDisplay::refreshDisplay(HalDisplay::RefreshMode mode, bool turnOffScreen
   einkDisplay.refreshDisplay(convertRefreshMode(mode), turnOffScreen);
 }
 
+void HalDisplay::setReaderRefresh(bool reading) {
+#ifndef SIMULATOR
+  // Drivers without reader-specific waveforms ignore the hint.
+  setReaderRefreshIfSupported(einkDisplay, reading);
+#else
+  (void)reading;
+#endif
+}
+
+void HalDisplay::setOverlayFullTone(bool fullTone) { einkDisplay.setOverlayFullTone(fullTone); }
+
+bool HalDisplay::displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t width, uint16_t height,
+                                                 bool restore) {
+  HalSpiBus::Lock spiLock;
+  return retainedGrayscaleOverlayIfSupported(einkDisplay, x, y, width, height, restore);
+}
+
+bool HalDisplay::isInverted() const { return einkDisplay.isInverted(); }
+
 void HalDisplay::deepSleep() {
   HalSpiBus::Lock spiLock;
   einkDisplay.deepSleep();
@@ -87,8 +205,32 @@ void HalDisplay::deepSleep() {
 
 uint8_t* HalDisplay::getFrameBuffer() const { return einkDisplay.getFrameBuffer(); }
 
+uint8_t* HalDisplay::lendFrameBufferStorage(uint32_t* sizeOut) { return einkDisplay.lendBuildStorage(sizeOut); }
+
+void HalDisplay::returnFrameBufferStorage() { einkDisplay.returnBuildStorage(); }
+
 void HalDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) {
   einkDisplay.copyGrayscaleBuffers(lsbBuffer, msbBuffer);
+}
+
+void HalDisplay::displayGrayscaleBase(RefreshMode fallback, bool turnOffScreen) {
+  // X3: a HALF or FULL fallback means the caller wants a clean base (e.g. the
+  // sleep cover, a full-screen swap from arbitrary prior content). Without
+  // this, the X3 grayscale base takes its gentle differential happy path and
+  // the prior home/reader frame ghosts through the soft aa_pre_bw_mid
+  // waveform. Forcing a resync makes displayGrayscaleBase clear first,
+  // matching displayBuffer(HALF)/displayBuffer(FULL).
+  if (gpio.deviceIsX3() && fallback != RefreshMode::FAST_REFRESH) {
+    einkDisplay.requestResync(1);
+  }
+
+  einkDisplay.displayGrayscaleBase(convertRefreshMode(fallback), turnOffScreen);
+}
+
+void HalDisplay::preconditionGrayscale() { einkDisplay.preconditionGrayscale(); }
+
+void HalDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+  einkDisplay.preconditionGrayscale(x, y, w, h);
 }
 
 void HalDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) { einkDisplay.copyGrayscaleLsbBuffers(lsbBuffer); }
@@ -102,6 +244,26 @@ void HalDisplay::displayGrayBuffer(bool turnOffScreen) {
   einkDisplay.displayGrayBuffer(turnOffScreen);
 }
 
+void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, uint16_t yStart, uint16_t numRows) {
+  HalSpiBus::Lock spiLock;
+  einkDisplay.writeGrayscalePlaneStrip(lsbPlane ? EInkDisplay::GRAY_PLANE_LSB : EInkDisplay::GRAY_PLANE_MSB, rows,
+                                       yStart, numRows);
+}
+
+bool HalDisplay::shouldSkipImageBlanking() const {
+  // CrossInk's extra white-image pass is redundant on UC8179. Its driver
+  // always supports async display; the existing query also excludes inverted
+  // output, a pending inversion transition, and an uninitialized driver.
+  return BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8179 &&
+         einkDisplay.supportsAsyncRefresh();
+}
+
+bool HalDisplay::supportsStripGrayscale() const { return einkDisplay.supportsStripGrayscale(); }
+
+const char* HalDisplay::getControllerName() const { return einkDisplay.getControllerName(); }
+
+const char* HalDisplay::getPanelName() const { return einkDisplay.getPanelName(); }
+
 uint16_t HalDisplay::getDisplayWidth() const { return einkDisplay.getDisplayWidth(); }
 
 uint16_t HalDisplay::getDisplayHeight() const { return einkDisplay.getDisplayHeight(); }
@@ -109,3 +271,28 @@ uint16_t HalDisplay::getDisplayHeight() const { return einkDisplay.getDisplayHei
 uint16_t HalDisplay::getDisplayWidthBytes() const { return einkDisplay.getDisplayWidthBytes(); }
 
 uint32_t HalDisplay::getBufferSize() const { return einkDisplay.getBufferSize(); }
+
+bool HalDisplay::supportsDeferredGrayscaleBase() const {
+#ifdef SIMULATOR
+  return false;
+#else
+  return einkDisplay.supportsDeferredGrayscaleBase();
+#endif
+}
+
+bool HalDisplay::displayGrayscaleBaseAsync(RefreshMode fallback) {
+#ifdef SIMULATOR
+  displayGrayscaleBase(fallback);
+  return false;
+#else
+  HalSpiBus::Lock spiLock;
+  return einkDisplay.displayGrayscaleBaseAsync(convertRefreshMode(fallback));
+#endif
+}
+
+void HalDisplay::controllerIdle() {
+#ifndef SIMULATOR
+  HalSpiBus::Lock spiLock;
+  einkDisplay.controllerIdle();
+#endif
+}

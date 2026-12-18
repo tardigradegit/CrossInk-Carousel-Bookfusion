@@ -1,6 +1,10 @@
 #pragma once
 
-#include <HardwareSerial.h>
+#include <Arduino.h>
+#include <BoardConfig.h>
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SIMULATOR)
+#include <SerialTransport.h>
+#endif
 
 #include <string>
 
@@ -19,15 +23,22 @@ special formatting), use the underlying logSerial object directly:
     logSerial.printf("Special case: %d\n", value);
     logSerial.write(binaryData, length);
 
-The logSerial reference (defined below) points to the real Serial object and
-won't trigger deprecation warnings.
+The logSerial reference (defined below) points to the board's physical USB
+serial transport and won't trigger deprecation warnings.
 */
 
 #ifndef LOG_LEVEL
 #define LOG_LEVEL 0
 #endif
 
-static HWCDC& logSerial = Serial;
+static auto& logSerial = BoardConfig::serialTransport();
+#define LOG_SERIAL_HAS_TX_TIMEOUT FREEINK_SERIAL_HAS_TX_TIMEOUT
+
+inline void serviceSerialTx() {
+#if defined(ARDUINO_ARCH_ESP32) && !defined(SIMULATOR)
+  BoardConfig::serviceSerialTx();
+#endif
+}
 
 void logPrintf(const char* level, const char* origin, const char* format, ...);
 
@@ -57,6 +68,8 @@ void logPrintf(const char* level, const char* origin, const char* format, ...);
 
 std::string getLastLogs();
 void clearLastLogs();
+// Serial output continues while retained pre-crash logs are protected during startup.
+void pauseLogRetention(bool paused);
 // Validates the RTC log state (magic word + logHead range). Returns true if
 // corruption was detected (magic mismatch or logHead out of range), meaning
 // logMessages is untrusted garbage. Callers should call clearLastLogs() when

@@ -8,51 +8,39 @@ class GfxRenderer;
 
 // Lyra Carousel theme metrics (zero runtime cost)
 namespace LyraCarouselMetrics {
-constexpr ThemeMetrics values = {.batteryWidth = 16,
-                                 .batteryHeight = 12,
-                                 .topPadding = 5,
-                                 .batteryBarHeight = 40,
-                                 .headerHeight = 84,
-                                 .verticalSpacing = 16,
-                                 .contentSidePadding = 20,
-                                 .listRowHeight = 40,
-                                 .listWithSubtitleRowHeight = 60,
-                                 .menuRowHeight = 64,
-                                 .menuSpacing = 8,
-                                 .tabSpacing = 8,
-                                 .tabBarHeight = 40,
-                                 .scrollBarWidth = 4,
-                                 .scrollBarRightOffset = 5,
-                                 .homeTopPadding = 28,
-                                 .homeCoverHeight = 600,
-                                 .homeCoverTileHeight = 660,
-                                 .homeRecentBooksCount = 3,
-                                 .homeContinueReadingInMenu = false,
-                                 .homeMenuTopOffset = 16,
-                                 .buttonHintsHeight = 40,
-                                 .sideButtonHintsWidth = 30,
-                                 .progressBarHeight = 16,
-                                 .progressBarMarginTop = 1,
-                                 .statusBarHorizontalMargin = 5,
-                                 .statusBarVerticalMargin = 19,
-                                 .keyboardKeyWidth = 31,
-                                 .keyboardKeyHeight = 50,
-                                 .keyboardKeySpacing = 0,
-                                 .keyboardBottomKeyHeight = 35,
-                                 .keyboardBottomKeySpacing = 5,
-                                 .keyboardBottomAligned = true,
-                                 .keyboardCenteredText = true,
-                                 .keyboardVerticalOffset = -7,
-                                 .keyboardTextFieldWidthPercent = 85,
-                                 .keyboardWidthPercent = 90,
-                                 .keyboardKeyCornerRadius = 6};
+constexpr ThemeMetrics makeValues() {
+  ThemeMetrics v = LyraMetrics::values;
+  v.listRowHeight = 35;
+  v.menuRowHeight = 64;
+  v.menuSpacing = 8;
+  v.homeTopPadding = 28;
+  v.homeCoverHeight = 600;
+  v.homeCoverTileHeight = 660;
+  v.homeRecentBooksCount = 3;
+  v.keyboardKeyHeight = 56;
+  v.keyboardCenteredText = true;
+  return v;
 }
+
+constexpr ThemeMetrics values = makeValues();
+}  // namespace LyraCarouselMetrics
 
 class LyraCarouselTheme : public LyraTheme {
  public:
-  // Exact pixel dimensions for each carousel slot — used for exact-size thumbnail generation
+  // Max cache geometry for the carousel artwork area.
   static constexpr int kCenterCoverW = 340;
   static constexpr int kCenterCoverH = LyraCarouselMetrics::values.homeCoverHeight - 60;  // 540
+  static constexpr int kCenterCoverVisualInset = 10;
+  static constexpr int kBaseDisplayCenterW = (kCenterCoverW * 86) / 100;
+  static constexpr int kBaseDisplayCenterH = (kCenterCoverH * 86) / 100;
+  static constexpr int kDisplayCenterW =
+      ((kBaseDisplayCenterW + 24) < kCenterCoverW) ? (kBaseDisplayCenterW + 24) : kCenterCoverW;
+  static constexpr int kDisplayCenterH =
+      ((kBaseDisplayCenterH + 24) < kCenterCoverH) ? (kBaseDisplayCenterH + 24) : kCenterCoverH;
+  // Actual center image rect after the visual inset; using this for the cached
+  // thumbnail avoids scaling an already-dithered BMP at draw time.
+  static constexpr int kCenterThumbW = kDisplayCenterW - kCenterCoverVisualInset * 2;  // 296
+  static constexpr int kCenterThumbH = kDisplayCenterH - kCenterCoverVisualInset * 2;  // 468
   static constexpr int kSideCoverW = 200;
   static constexpr int kSideCoverH = LyraCarouselMetrics::values.homeCoverHeight - 210;  // 390
 
@@ -60,16 +48,18 @@ class LyraCarouselTheme : public LyraTheme {
   void drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                            int selectorIndex, bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,
                            const std::function<bool()>& storeCoverBuffer, const BookReadingStats* stats = nullptr,
-                           float progressPercent = -1.0f,
-                           const std::vector<std::vector<uint8_t>>* thumbDataBuffers = nullptr,
-                           const std::vector<DecodedThumb>* decodedThumbs = nullptr) const override;
+                           float progressPercent = -1.0f, const GlobalReadingStats* globalStats = nullptr,
+                           const char* currentChapterTitle = nullptr) const override;
+  // Live footer, shared by direct drawing and cached-artwork restoration.
+  void drawReadingProgress(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
+                           const BookReadingStats* stats, float progressPercent) const;
   void drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
-                      const std::function<std::string(int index)>& buttonLabel,
+                      const std::function<const char*(int index)>& buttonLabel,
                       const std::function<UIIcon(int index)>& rowIcon) const override;
-  // LyraTheme has no virtual overlay hook; this is a carousel-only helper.
-  void drawButtonMenuSelectionOverlay(const GfxRenderer& renderer, int buttonCount, int selectedIndex,
-                                      const std::function<std::string(int index)>& buttonLabel,
-                                      const std::function<UIIcon(int index)>& rowIcon) const;
+  // Full touch strip used by the carousel menu, including the label below the icons.
+  // Home uses this same geometry to consume swipes that start over the menu.
+  static Rect buttonMenuTouchRect(const GfxRenderer& renderer, int buttonCount);
+  void registerButtonMenuTouchTargets(const GfxRenderer& renderer, int buttonCount) const;
   void drawCarouselBorder(GfxRenderer& renderer, Rect coverRect, const std::vector<RecentBook>& recentBooks,
                           int centerIdx, bool inCarouselRow) const override;
   void drawList(const GfxRenderer& renderer, Rect rect, int itemCount, int selectedIndex,
@@ -78,5 +68,6 @@ class LyraCarouselTheme : public LyraTheme {
                 const std::function<UIIcon(int index)>& rowIcon = {},
                 const std::function<std::string(int index)>& rowValue = {}, bool highlightValue = false,
                 const std::function<bool(int index)>& rowDimmed = {},
-                const std::function<bool(int index)>& isHeader = {}) const override;
+                const std::function<bool(int index)>& isHeader = {}, int rowHeightScale = 1,
+                bool showSelection = true) const override;
 };

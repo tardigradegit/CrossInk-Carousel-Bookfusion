@@ -1,119 +1,167 @@
 #pragma once
-#include <GfxRenderer.h>
+#include <HalDisplay.h>
+#include <ScreenInsets.h>
 
+#include <array>
 #include <functional>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
-#include "../Activity.h"
-#include "../reader/BookReadingStats.h"
-#include "../reader/GlobalReadingStats.h"
 #include "./FileBrowserActivity.h"
+#include "QuickActions.h"
+#include "activities/Activity.h"
+#include "activities/reader/BookReadingStats.h"
+#include "activities/reader/GlobalReadingStats.h"
+#include "components/CoverGridHomeUi.h"
+#include "components/OptionPopup.h"
 #include "util/ButtonNavigator.h"
 
 struct RecentBook;
 struct Rect;
 
 class HomeActivity final : public Activity {
+ public:
+  // Keep one rendered carousel frame in RAM. Additional frames remain available
+  // through the SD snapshot cache and are paged in on demand.
+  static constexpr int kCarouselFrameCount = 1;
+  // Must be >= LyraCarouselMetrics::values.homeRecentBooksCount (asserted in .cpp)
+  static constexpr int kMaxCachedBooks = 3;
+
+ private:
+#ifdef SIMULATOR
+  friend struct BookmarkListSmokeTest;
+  friend struct PluginCatalogSmokeTest;
+  friend struct ScreenCalibrationSmokeTest;
+#endif
   ButtonNavigator buttonNavigator;
+  std::unique_ptr<CoverGridHomeUi> coverGridUi;
+  bool gridHasContinueReading = false;
   int selectorIndex = 0;
-  // Remembered carousel position so Left/Right re-entry from the menu lands
-  // on the same book the user was last on, not back at index 0.
-  int lastBookIndex = 0;
+  int lastCarouselBookIndex = 0;  // remembered position when leaving carousel row
+  int carouselCoverTouchDownIndex = -1;
+  bool carouselCoverTouchDownWasSelected = false;
+  // Touch menus use a momentary pressed state. Keep it separate from the
+  // keyboard selection so a returned Home screen cannot retain an icon tint.
+  int carouselMenuTouchDownIndex = -1;
   bool recentsLoading = false;
   bool recentsLoaded = false;
-  bool firstRenderDone = false;
-  bool hasOpdsUrl = false;
+  // Silent restarts keep the panel's previous frame. The first Home paint may
+  // need a clean waveform so X4 panels do not diff against a WiFi screen.
+  HalDisplay::RefreshMode initialRefreshMode = HalDisplay::FAST_REFRESH;
   bool hasReadingStats = false;
   bool hasBookmarks = false;
-  bool hasOpdsServers = false;
-  bool coverRendered = false;      // Track if cover has been rendered once
-  bool coverBufferStored = false;  // Track if cover buffer is stored
-  uint8_t* coverBuffer = nullptr;  // HomeActivity's own buffer for cover image
-  // Which carousel book the cached buffer was captured for. Render runs on a
-  // separate FreeRTOS task from loop(); if the user scrolls (mutating
-  // selectorIndex) while a render is in flight, the framebuffer that gets
-  // cached at the end of that render is for the OLD book. We tag the buffer
-  // with the idx it captured and invalidate at the start of the next render
-  // when it doesn't match the book about to be drawn.
-  int coverBufferBookIdx = -1;
-  int pendingCoverBufferBookIdx = -1;
-  // True when the cover buffer cache currently includes the home menu icon
-  // strip pixels (drawn by render() AFTER the theme's drawRecentBookCover).
-  // The theme caches covers+chrome only; HomeActivity re-caches over that
-  // capture with the icons baked in, so subsequent menu↔carousel toggles can
-  // restoreCoverBuffer once and skip the per-frame icon redraw.
-  // Reset by freeCoverBuffer() so any invalidation forces a fresh icon pass.
-  bool homeMenuIconsCached = false;
-  // Minimal-theme home UX state (upstream parity). The Minimal home shows a
-  // 4-slot front-button hint row (MENU / BROWSE / SETTINGS / READ); pressing
-  // MENU opens an overlay containing buildMinimalMenuItems(). On theme switch
-  // away from Minimal these flags are harmlessly inert.
+  bool hasClippings = false;
+  bool hasPlugins = false;
   bool minimalMenuOpen = false;
+  bool minimalSuppressInitialFrontRelease = false;
+  bool homeBookSwapLongPressHandled = false;
+  bool quickActionsLongPowerHandled = false;
   int minimalMenuIndex = 0;
   int minimalHomeNavIndex = -1;
-  bool minimalSuppressInitialFrontRelease = false;
+  bool coverRendered = false;      // Track if cover has been rendered once
+  bool coverBufferStored = false;  // Track if cover buffer is stored
+  // Cached cover pixels already include Dark Mode's image-polarity correction.
+  // They must be redrawn rather than reused when the output polarity changes.
+  bool coverBufferInverted = false;
+  // Home can be entered while Back is still held (e.g. leaving Settings with
+  // Back): ignore that stale release until a fresh press is seen here.
+  bool backPressSeen = false;
+  OptionPopup quickActionsPopup;
+  uint8_t* coverBuffer = nullptr;  // HomeActivity's own buffer for cover image
+  size_t coverBufferSize = 0;      // Bytes allocated to coverBuffer
+  // Logical rect last passed to drawRecentBookCover. The cover snapshot only
+  // needs to cover this region, not the entire framebuffer, so we cache the
+  // tile instead of all 48 KB. Set in render() before the call.
+  int coverRectX = 0;
+  int coverRectY = 0;
+  int coverRectW = 0;
+  int coverRectH = 0;
   float currentBookProgressPercent = -1.0f;
+  std::string currentBookChapterTitle;
   BookReadingStats currentBookStats;
   GlobalReadingStats globalStats;
+  GlobalReadingStats allDevicesGlobalStats;
+  bool showAllDevicesStats = false;
+
+  // Per-book stats and progress cached at onEnter() to avoid SD reads during navigation.
+  std::array<BookReadingStats, kMaxCachedBooks> cachedBookStats{};
+  std::array<float, kMaxCachedBooks> cachedBookProgress{};
+  bool bookStatsCached = false;
+
+  uint8_t* carouselFrames[kCarouselFrameCount] = {};
+  bool carouselFramesReady = false;
+  bool carouselFramesInverted = false;
+  bool carouselWarmupPending = false;
+  ScreenInsets insetsBeforeFrontlightPanel;
+  uint8_t themeBeforeFrontlightPanel = 0;
+  uint8_t scaleBeforeFrontlightPanel = 0;
+  uint32_t filenameFontBeforeFrontlightPanel = 0;
+  uint8_t statusSizeBeforeFrontlightPanel = 0;
+
   std::vector<RecentBook> recentBooks;
-  // Per-book stats for the carousel covers. Populated in onEnter() so the
-  // Flow theme's "hours read" indicator can update as the user scrolls
-  // sideways through the carousel without doing file I/O per render.
-  // Same index as recentBooks; default-constructed when no stats file exists.
-  std::vector<BookReadingStats> recentBookStats;
-  // Per-book progress percent, indexed parallel to recentBooks. -1.0f when
-  // we couldn't resolve a progress.bin for a book. Eagerly loaded in onEnter
-  // so the Flow theme's per-book progress bar can update as the user scrolls
-  // the carousel without on-demand file I/O.
-  std::vector<float> recentBookProgress;
-  // RAM-cached thumbnail BMP bytes, indexed parallel to recentBooks. Slurped
-  // off the SD card once at the end of loadRecentCovers so the per-render
-  // carousel render uses a memory-backed Bitmap and avoids 5 file opens +
-  // sequential reads on every scroll. Empty when caching failed (file too
-  // large, OOM, etc.) — the theme falls back to file-backed reads in that
-  // case. Cap per-entry size with kMaxThumbCacheBytes to bound RAM use.
-  std::vector<std::vector<uint8_t>> recentBookThumbData;
-  // Pre-decoded 1-bit pixel grids, indexed parallel to recentBookThumbData.
-  // Each entry is the result of parsing the BMP + unpacking 1-bit pixels into
-  // a flat MSB-first grid. The theme renders directly from the grid via
-  // drawBitmap1BitFromGrid / drawPerspectiveFromGrid, skipping the BMP header
-  // parse + per-row 2-bit-quantization that drawBitmap / drawPerspectiveBitmap
-  // would otherwise pay on every carousel scroll. Empty (invalid()) when decode
-  // failed — the theme falls back to the byte cache or file path in that case.
-  std::vector<DecodedThumb> recentBookDecodedThumbs;
-  // Per-thumb cap. Lowered from 32 KB to 24 KB so even a tightly fragmented
-  // heap at first-home-enter has a reasonable shot at the contiguous block.
-  static constexpr size_t kMaxThumbCacheBytes = 24 * 1024;
-  void loadRecentThumbsToRam(int coverHeight);
+  const HomeMenuItem initialMenuItem;
+  std::string initialBookPath;
+
   void onSelectBook(const std::string& path);
-  void onContinueReading();
   void onFileBrowserOpen();
-  void onRecentsOpen();
+  void onMinimalBrowseOpen();
+  void onContinueReading();
+  void onLibraryOpen();
   void onSettingsOpen();
   void onFileTransferOpen();
-  void onOpdsBrowserOpen();
+  void onPluginsOpen();
   void onReadingStatsOpen();
-  void onBookmarksOpen();
+  void onSavedItemsOpen();
 
-  // cppcheck-suppress unusedPrivateFunction
   int getMenuItemCount() const;
-  // Visible/navigable recent-books count. Caps at 3 in Flow's 3-cover mode so
-  // selectorIndex math (carousel↔menu transitions, Confirm dispatch, render's
-  // centeredBookIdx) stays consistent — otherwise selectorIndex 3-4 would
-  // resolve as "book index 3/4" in some code paths and "first/second menu
-  // icon" in others. Returns recentBooks.size() in all other configurations.
-  int navigableRecentCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer
+  void invalidateCoverCache();
+  void invalidatePolarityMismatchedCaches();
+  void preRenderCarouselFrames();
+  void freeCarouselFrames();
+  bool allocateCarouselFrameSlots(int targetFrameCount);
+  bool saveCarouselFrameToDisk(uint64_t cacheKeyHash, int bookCount, int bookIdx, int slotIdx);
+  bool loadCarouselFrameFromDisk(uint64_t cacheKeyHash, int bookCount, int bookIdx, int slotIdx);
+  int chooseCarouselEvictionSlot(int centerIdx, int bookCount,
+                                 std::optional<int> protectedBookIdx = std::nullopt) const;
+  void renderCarouselFrameToCurrentBuffer(int bookIdx);
+  void renderCarouselFrame(int bookIdx, int slotIdx);
+  int getHighlightedBookIndex() const;
+  int getVisibleRecentBookCount() const;
+  bool canSwapHomeBook() const;
+  void showNextRecentBookOnHome();
+  void updateHighlightedBookContext(bool allowChapterTitleRead = true);
   void loadRecentBooks(int maxBooks);
+  // Returns true when Home needs a repaint for new artwork or to clear progress.
+  bool loadCoverGridThumbnails();
+  void activateCoverGridSelection();
+  void loadAllBookStats();
   void loadRecentCovers(int coverHeight);
 
  public:
-  explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : Activity("Home", renderer, mappedInput) {}
+  explicit HomeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                        HomeMenuItem initialMenuItemValue = HomeMenuItem::NONE,
+                        HalDisplay::RefreshMode initialRefreshModeValue = HalDisplay::FAST_REFRESH,
+                        std::string initialBookPathValue = {})
+      : Activity("Home", renderer, mappedInput),
+        initialRefreshMode(initialRefreshModeValue),
+        initialMenuItem(initialMenuItemValue),
+        initialBookPath(std::move(initialBookPathValue)) {}
   void onEnter() override;
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  bool isHomeActivity() const override { return true; }
+  bool allowPowerAsConfirmInReaderMode() const override { return quickActionsPopup.isActive(); }
+  bool blocksGlobalInput() const override { return quickActionsPopup.isActive(); }
+  bool handleShortcutAction(CrossPointSettings::SHORT_PWRBTN action) override;
+  std::string getCurrentBookPath() const override;
+  std::string getCurrentBookTitle() const override;
+  std::unique_ptr<Activity> createFrontlightReadingStatsActivity() override;
+  void onFrontlightPanelOpened() override;
+  void onFrontlightPanelClosed() override;
 };

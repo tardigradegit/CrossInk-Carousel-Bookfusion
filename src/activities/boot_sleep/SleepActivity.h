@@ -1,34 +1,54 @@
 #pragma once
-#include "../Activity.h"
+#include <string>
+#include <utility>
+
+#include "activities/Activity.h"
 
 class Bitmap;
 
 class SleepActivity final : public Activity {
  public:
   explicit SleepActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool canSnapshotOverlayBackground,
-                         bool fromTimeout = false)
+                         std::string currentBookPath = {}, bool fromTimeout = false,
+                         GfxRenderer::Orientation sleepPopupOrientation = GfxRenderer::Orientation::Portrait)
       : Activity("Sleep", renderer, mappedInput),
         canSnapshotOverlayBackground(canSnapshotOverlayBackground),
-        fromTimeout(fromTimeout) {}
+        currentBookPath(std::move(currentBookPath)),
+        fromTimeout(fromTimeout),
+        sleepPopupOrientation(sleepPopupOrientation) {}
   void onEnter() override;
+  void showSleepPopup();
+  // Whether this screen is independent of the outgoing activity's saves.
+  bool rendersBeforeExit() const;
+  bool hasMonochromeFrame() const { return monochromeFrame; }
 
  private:
+#ifdef SIMULATOR
+  friend struct UpstreamFeatureSmokeTest;
+#endif
   void renderDefaultSleepScreen() const;
   void renderCustomSleepScreen() const;
+  bool renderCustomSleepBmp(const std::string& path) const;
   void renderCoverSleepScreen() const;
   void renderReadingStatsSleepScreen() const;
-  void renderBitmapSleepScreen(const Bitmap& bitmap) const;
+  void renderMinimalSleepScreen() const;
+  void renderMinimalStatsSleepScreen() const;
+  void renderDashboardSleepScreen() const;
+  struct BitmapPlacement {
+    int x, y, width, height;
+    float cropX, cropY;
+  };
+  BitmapPlacement prepareSleepBitmap(Bitmap& bitmap) const;
+  bool drawSleepBitmap(Bitmap& bitmap, const BitmapPlacement& placement) const;
+  bool renderBitmapSleepScreen(Bitmap& bitmap) const;
+  void renderLastScreenSleepScreen() const;
   void renderBlankSleepScreen() const;
-  void renderOverlaySleepScreen() const;
-  // Quick Resume sleep screen: leaves the reader page in the framebuffer,
-  // draws a small filled circle in the lower-left as a "device asleep" hint,
-  // and triggers a HALF_REFRESH so the panel keeps the page image. The
-  // framebuffer is dumped to SD by main.cpp's enterDeepSleep after this
-  // returns; on next boot it's restored before the splash to skip the boot
-  // logo entirely.
-  void renderQuickResumeSleepScreen() const;
+  void renderOverlaySleepScreen(Bitmap* cover = nullptr) const;
+  mutable bool monochromeFrame = false;
   bool canSnapshotOverlayBackground = false;
-  bool overlayPageBufferStored = false;
-  bool overlayPageBufferTrusted = false;
-  const bool fromTimeout = false;
+  bool overlayBackgroundAvailable = false;
+  bool sleepPopupShown = false;
+  std::string currentBookPath;
+  bool fromTimeout = false;
+  GfxRenderer::Orientation sleepPopupOrientation = GfxRenderer::Orientation::Portrait;
 };

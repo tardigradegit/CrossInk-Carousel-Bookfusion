@@ -2,51 +2,64 @@
   "schema_version": 1,
   "releases": [
     {
-      "id": "stable-1.2.10-tiny",
+      "id": "stable-1.6.1-x3-x4",
       "channel": "stable",
-      "name": "1.2.10",
-      "version": "1.2.10",
-      "variant": "tiny",
-      "released_at": "2026-05-12T02:40:25Z",
-      "notes": "CrossInk 1.2.10 stable firmware",
-      "firmware_url": "https://github.com/uxjulia/CrossInk/releases/latest/download/firmware-tiny-v1.2.10.bin",
-      "firmware_sha256": "36a25185df1d934ebe5a697cbb5a65234a5f67eae4a1c699138c09ed396c73f4",
-      "size": 6435216,
+      "name": "1.6.1",
+      "version": "1.6.1",
+      "variant": "x3-x4",
+      "released_at": "2026-10-04T02:47:55Z",
+      "notes": "CrossInk 1.6.1 stable firmware",
+      "firmware_url": "https://github.com/uxjulia/CrossInk/releases/download/v1.6.1/firmware-x3-x4-v1.6.1.bin",
+      "firmware_sha256": "ac463268560545017a1b4b4a9e294cfbfbe8b0693f5618022ddc7adea06fa1d2",
+      "size": 6311824,
       "supported_devices": [
         "x4",
         "x3"
       ]
     },
     {
-      "id": "stable-1.2.10-xlarge",
+      "id": "stable-1.6.1-sticky",
       "channel": "stable",
-      "name": "1.2.10",
-      "version": "1.2.10",
-      "variant": "xlarge",
-      "released_at": "2026-05-12T02:40:25Z",
-      "notes": "CrossInk 1.2.10 stable firmware",
-      "firmware_url": "https://github.com/uxjulia/CrossInk/releases/latest/download/firmware-xlarge-v1.2.10.bin",
-      "firmware_sha256": "da05bbdabda9f7401de1734a639bee98558347b7e33daff3d9d2e73149750806",
-      "size": 6509856,
+      "name": "1.6.1",
+      "version": "1.6.1",
+      "variant": "sticky",
+      "released_at": "2026-10-04T02:47:55Z",
+      "notes": "CrossInk 1.6.1 stable firmware",
+      "firmware_url": "https://github.com/uxjulia/CrossInk/releases/download/v1.6.1/firmware-sticky-v1.6.1.bin",
+      "firmware_sha256": "733590b013c5c3baa334a23cebf8342bddb01aa5849ebd290d9d8f96b0c4d46f",
+      "size": 5494560,
       "supported_devices": [
-        "x4",
-        "x3"
+        "sticky"
       ]
     },
     {
-      "id": "stable-1.2.10-no_emoji",
+      "id": "stable-1.6.1-x4-pro",
       "channel": "stable",
-      "name": "1.2.10",
-      "version": "1.2.10",
-      "variant": "no_emoji",
-      "released_at": "2026-05-12T02:40:25Z",
-      "notes": "CrossInk 1.2.10 stable firmware",
-      "firmware_url": "https://github.com/uxjulia/CrossInk/releases/latest/download/firmware-no_emoji-v1.2.10.bin",
-      "firmware_sha256": "06f14db09271ed335047461b830307df4ba6e247d2e252b23478c237f3bcd96e",
-      "size": 6163440,
+      "name": "1.6.1",
+      "version": "1.6.1",
+      "variant": "x4-pro",
+      "released_at": "2026-10-04T02:47:55Z",
+      "notes": "CrossInk 1.6.1 stable firmware",
+      "firmware_url": "https://github.com/uxjulia/CrossInk/releases/download/v1.6.1/firmware-x4-pro-v1.6.1.bin",
+      "firmware_sha256": "92aa6a0d8bcdfef160b97e74124c73067b30ced28bae6cae7043467ea909f6fc",
+      "size": 5585008,
       "supported_devices": [
-        "x4",
-        "x3"
+        "x4pro"
+      ]
+    },
+    {
+      "id": "stable-1.6.1-x4-classic",
+      "channel": "stable",
+      "name": "1.6.1",
+      "version": "1.6.1",
+      "variant": "x4-classic",
+      "released_at": "2026-10-04T02:47:55Z",
+      "notes": "CrossInk 1.6.1 stable firmware",
+      "firmware_url": "https://github.com/uxjulia/CrossInk/releases/download/v1.6.1/firmware-x4-classic-v1.6.1.bin",
+      "firmware_sha256": "590311ad847cf5355d23fb9256aab68cc62646694cfb1a4b83a0df401af8aba2",
+      "size": 5449904,
+      "supported_devices": [
+        "x4c"
       ]
     }
   ]

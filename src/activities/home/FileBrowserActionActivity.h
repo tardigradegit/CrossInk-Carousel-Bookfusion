@@ -2,18 +2,37 @@
 
 #include <I18n.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "../Activity.h"
-#include "util/ButtonNavigator.h"
+#include "components/OptionPopup.h"
 
 enum class FileBrowserAction : int {
   Delete = 0,
   PinFavorite = 1,
   UnpinFavorite = 2,
-  DeleteCache = 3,
-  ToggleCompleted = 4,
+  SetSleepFolder = 3,
+  ClearSleepFolder = 4,
+  DeleteCache = 5,
+  ToggleCompleted = 6,
+  RemoveFromRecents = 7,
+  DeleteStats = 8,
+  ViewBookmarks = 9,
+  ViewClippings = 10,
+  DeleteBookmarks = 11,
+  DeleteClippings = 12,
+  EpubRenderMode = 13,
+  ResetReaderSettings = 14,
+  SendNearby = 15,
+  PinBootFavorite = 16,
+  UnpinBootFavorite = 17,
+  Rename = 18,
+  ReadingStats = 19,
+  ToggleBookStatsTracking = 20,
+  UploadFolderProgress = 21,
+  SyncProgress = 22,
 };
 
 class FileBrowserActionActivity final : public Activity {
@@ -21,23 +40,26 @@ class FileBrowserActionActivity final : public Activity {
   struct MenuItem {
     FileBrowserAction action;
     StrId labelId;
+    std::optional<StrId> valueId;
   };
 
   FileBrowserActionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string title,
-                            std::vector<MenuItem> items, bool ignoreInitialConfirmRelease = false)
-      : Activity("FileBrowserAction", renderer, mappedInput),
-        title(std::move(title)),
-        items(std::move(items)),
-        ignoreConfirmRelease(ignoreInitialConfirmRelease) {}
+                            std::vector<MenuItem> items, bool ignoreInitialConfirmRelease = false,
+                            bool ignoreOpeningTouchRelease = true);
 
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
 
  private:
-  ButtonNavigator buttonNavigator;
+  void finishCancelled();
+
   std::string title;
   std::vector<MenuItem> items;
-  int selectedIndex = 0;
+  std::vector<std::string> optionLabels;
+  OptionPopup optionPopup;
   bool ignoreConfirmRelease = false;
+  bool ignoreOpeningTouchRelease = true;
+  bool ignoreTouchRelease = false;
+  bool selectionMade = false;
 };

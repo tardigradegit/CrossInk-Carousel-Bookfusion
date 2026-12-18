@@ -3,9 +3,11 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "NetworkModeSelectionActivity.h"
 #include "activities/Activity.h"
+#include "activities/ScreenTransitionRefresh.h"
 #include "network/CrossPointWebServer.h"
 
 // Web server activity states
@@ -30,6 +32,9 @@ enum class WebServerActivityState {
 class CrossPointWebServerActivity final : public Activity {
   WebServerActivityState state = WebServerActivityState::MODE_SELECTION;
   std::string returnBookPath;
+  bool hasInitialNetworkMode = false;
+  NetworkMode initialNetworkMode = NetworkMode::JOIN_NETWORK;
+  bool networkBootReady = false;
 
   // Network mode
   NetworkMode networkMode = NetworkMode::JOIN_NETWORK;
@@ -44,6 +49,7 @@ class CrossPointWebServerActivity final : public Activity {
 
   // Performance monitoring
   unsigned long lastHandleClientTime = 0;
+  bool leaveRequested = false;
 
   // Sustained WiFi-loss tracking; abandon only after WIFI_ABANDON_MS.
   int consecutiveDisconnects = 0;
@@ -52,9 +58,13 @@ class CrossPointWebServerActivity final : public Activity {
 
   // Cached signal-strength bracket (0..4) for the WiFi indicator.
   int lastWifiBars = 0;
+  ScreenTransitionRefresh screenTransitionRefresh;
 
   void renderServerRunning() const;
+  void renderHeader() const;
   void renderWifiIndicator(int subHeaderTop) const;
+  bool exitRequested() const;
+  bool checkUploadCancellation();
 
   void onNetworkModeSelected(NetworkMode mode);
   void onWifiSelectionComplete(bool connected);
@@ -67,6 +77,13 @@ class CrossPointWebServerActivity final : public Activity {
   explicit CrossPointWebServerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                        std::string returnBookPath = {})
       : Activity("CrossPointWebServer", renderer, mappedInput), returnBookPath(std::move(returnBookPath)) {}
+  CrossPointWebServerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, NetworkMode initialNetworkMode,
+                              std::string returnBookPath = {}, bool networkBootReady = false)
+      : Activity("CrossPointWebServer", renderer, mappedInput),
+        returnBookPath(std::move(returnBookPath)),
+        hasInitialNetworkMode(true),
+        initialNetworkMode(initialNetworkMode),
+        networkBootReady(networkBootReady) {}
   void onEnter() override;
   void onExit() override;
   void loop() override;

@@ -53,50 +53,11 @@ class LyraFlowTheme : public LyraTheme {
                            int selectorIndex, bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,
                            const std::function<bool()>& storeCoverBuffer, const BookReadingStats* stats = nullptr,
                            float progressPercent = -1.0f,
-                           const std::vector<std::vector<uint8_t>>* thumbDataBuffers = nullptr,
-                           const std::vector<DecodedThumb>* decodedThumbs = nullptr) const override;
-  // Flow-only override of the home menu. Two-anchor pagination with a
-  // sticky bit so the second page stays in view as the cursor scrolls
-  // back up through the overlap zone — switches back to page 1 only
-  // when the cursor crosses page 2's top boundary.
-  void drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
-                      const std::function<std::string(int index)>& buttonLabel,
-                      const std::function<UIIcon(int index)>& rowIcon) const override;
-
+                           const GlobalReadingStats* = nullptr, const char* = nullptr) const override;
  private:
-  // Tracks "is page 2 currently shown" across renders. mutable because
-  // drawButtonMenu is a const method (theme contract). State is purely
-  // a UX hint; resets itself whenever the cursor lands unambiguously
-  // inside page 1's exclusive zone.
-  mutable bool stickyMenuPage2 = false;
-
-  // Cached geometry of the most recently rendered center cover. Set inside
-  // the !coverRendered branch of drawRecentBookCover; reused outside that
-  // branch to redraw the selection border per frame without re-running the
-  // SD-heavy cover load. mutable for the same reason as stickyMenuPage2.
   mutable int cachedCenterCoverX = 0;
   mutable int cachedCenterCoverY = 0;
   mutable int cachedActualCoverWidth = 0;
   mutable int cachedActualCoverHeight = 0;
 
-  // Lazy cache of side-cover perspective renders, indexed by recentBooks idx.
-  // L variant: trapezoid that tapers toward the right (used for L-near, L-far
-  //   carousel slots). hL=sideInnerHeight, hR=sideOuterHeight.
-  // R variant: trapezoid that tapers toward the left (used for R-near, R-far).
-  //   hL=sideOuterHeight, hR=sideInnerHeight. Mirror of L.
-  // Each cached entry is a 1-bit packed buffer (MSB-first, byte-aligned rows
-  // of (sideCoverWidth + 7) / 8 bytes, hMax rows). Empty when not yet rendered
-  // or when the cache was invalidated for that book.
-  //
-  // The cache is invalidated when recentBooks changes (detected via size +
-  // first-book-path fingerprint). Within a session, the user typically scrolls
-  // through the same set of recents, so after the first carousel render each
-  // book has its L or R variant cached and subsequent scrolls hit the cache.
-  //
-  // Memory cost: ~3.9 KB per cached entry. With L+R per book × N recent books,
-  // worst case is ~14 KB × N. Bounded by recentBooks.size() (≤18).
-  mutable std::vector<std::vector<uint8_t>> cachedSideL_;
-  mutable std::vector<std::vector<uint8_t>> cachedSideR_;
-  mutable size_t cachedSideListSize_ = 0;
-  mutable std::string cachedSideListFingerprint_;
 };

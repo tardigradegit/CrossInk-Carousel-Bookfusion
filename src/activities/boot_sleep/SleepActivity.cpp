@@ -1,36 +1,73 @@
 #include "SleepActivity.h"
 
+#include <BitmapHelpers.h>
+#include <BmpToBmpConverter.h>
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalClock.h>
+#include <HalDisplay.h>
+#include <HalGPIO.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <Memory.h>
 #include <PNGdec.h>
-#include <Txt.h>
+// PNGdec's bundled zlib internals leak this macro into later FreeInkUI headers.
+#undef local
 #include <Xtc.h>
 
 #include <algorithm>
-#include <functional>
+#include <cmath>
+#include <cstdint>
+#include <memory>
 #include <new>
+#include <string_view>
 
+#include "../home/RecentBookProgress.h"
+#include "../reader/BookStatsTracking.h"
 #include "../reader/BookStatsView.h"
 #include "../reader/EpubReaderActivity.h"
+#include "../reader/EpubReaderUtils.h"
 #include "../reader/TxtReaderActivity.h"
 #include "../reader/XtcReaderActivity.h"
+#include "AppCapabilities.h"
+#include "AppVersion.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "ImageFolderIndex.h"
 #include "RecentBooksStore.h"
+#include "SleepCoverAssets.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
+#include "components/themes/dashboard/DashboardTheme.h"
+#include "components/themes/minimal/MinimalTheme.h"
 #include "fontIds.h"
 #include "images/Logo120.h"
+#include "images/MoonIcon.h"
 
 namespace {
 
 constexpr bool TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH = true;
+constexpr int sleepBuildInfoSideMargin = 20;
+
+ImageToneProfile bookCoverToneProfile(const GfxRenderer& renderer) {
+  if (SETTINGS.sleepScreenCoverFilter != CrossPointSettings::NO_FILTER) return ImageToneProfile::Legacy;
+#if FREEINK_DEVICE_PICCO
+  const char* controller = display.getControllerName();
+  if (controller && std::string_view(controller) == "SSD2677") {
+    return SETTINGS.sleepScreen == CrossPointSettings::COVER_OVERLAY ? ImageToneProfile::Even
+                                                                     : ImageToneProfile::PiccoCover;
+  }
+#endif
+  return imageToneProfile(renderer.supportsAbsoluteGrayscale());
+}
+
+bool sleepCoverFilterInvertsGeneratedScreen() {
+  return SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::INVERTED_BLACK_AND_WHITE;
+}
 
 void hideOverlayBatteryStrip(const GfxRenderer& renderer) {
-  if (!SETTINGS.statusBarBattery) {
+  if (!SETTINGS.readerStatusBar(ReaderStatusBarPosition::Bottom).contains(ReaderStatusBarItem::Battery)) {
     return;
   }
 
@@ -39,30 +76,35 @@ void hideOverlayBatteryStrip(const GfxRenderer& renderer) {
   renderer.getOrientedViewableTRBL(&orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
                                    &orientedMarginLeft);
 
-  const int statusBarHeight = UITheme::getInstance().getStatusBarHeight();
+  const int statusBarHeight = UITheme::getInstance().getStatusBarHeight(renderer);
   if (statusBarHeight <= 0) {
     return;
   }
 
   const int textY = renderer.getScreenHeight() - statusBarHeight - orientedMarginBottom - 4;
-  const bool showBatteryPercentage =
-      SETTINGS.hideBatteryPercentage == CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_NEVER;
+  const auto batteryStyle = SETTINGS.readerStatusBar(ReaderStatusBarPosition::Bottom).batteryStyle;
+  const bool showBatteryIcon = batteryStyle != ReaderStatusBarBatteryStyle::PercentOnly;
+  const bool showBatteryPercentage = batteryStyle != ReaderStatusBarBatteryStyle::IconOnly;
 
   // Reserve the full left-side status indicator lane used by bookmark + battery.
   // This keeps chapter/progress text readable while removing the battery glance target.
-  static constexpr int bookmarkReserveWidth = 13;  // bookmark width + gap from BaseTheme::drawStatusBar()
+  static constexpr int bookmarkReserveWidth = 13;  // bookmark width + gap from BaseTheme::drawReaderStatusBar()
   static constexpr int batteryPercentSpacing = 4;  // matches BaseTheme::batteryPercentSpacing
-  const int clearWidth =
-      bookmarkReserveWidth + metrics.batteryWidth +
-      (showBatteryPercentage ? batteryPercentSpacing + renderer.getTextWidth(SMALL_FONT_ID, "100%") : 0);
-  const int clearHeight = std::max(renderer.getTextHeight(SMALL_FONT_ID), metrics.batteryHeight + 6);
+  const int clearWidth = bookmarkReserveWidth + (showBatteryIcon ? metrics.batteryWidth : 0) +
+                         (showBatteryPercentage ? (showBatteryIcon ? batteryPercentSpacing : 0) +
+                                                      renderer.getTextWidth(UITheme::getReaderStatusBarFontId(), "100%")
+                                                : 0);
+  const int clearHeight =
+      std::max(renderer.getTextHeight(UITheme::getReaderStatusBarFontId()),
+               metrics.batteryHeight + 6 + renderer.getLineHeight(UITheme::getReaderStatusBarFontId()) -
+                   renderer.getLineHeight(SMALL_FONT_ID));
 
   renderer.fillRect(metrics.statusBarHorizontalMargin + orientedMarginLeft + 1, textY, clearWidth, clearHeight, false);
 }
 
 // Context passed through PNGdec's decode() user-pointer to the per-scanline draw callback.
 struct PngOverlayCtx {
-  const GfxRenderer* renderer;
+  GfxRenderer* renderer;
   int screenW;
   int screenH;
   int srcWidth;
@@ -81,7 +123,11 @@ struct PngOverlayCtx {
 
 // PNGdec file I/O callbacks — mirror the pattern in PngToFramebufferConverter.cpp.
 void* pngSleepOpen(const char* filename, int32_t* size) {
-  FsFile* f = new FsFile();
+  FsFile* f = new (std::nothrow) FsFile();  // PNGdec owns it until pngSleepClose.
+  if (!f) {
+    LOG_ERR("SLP", "Failed to allocate PNG file handle");
+    return nullptr;
+  }
   if (!Storage.openFileForRead("SLP", std::string(filename), *f)) {
     delete f;
     return nullptr;
@@ -180,7 +226,14 @@ int pngOverlayDraw(PNGDRAW* pDraw) {
       }
 
       if (alpha >= 128) {
-        ctx->renderer->drawPixel(outX, destY, gray < 128);  // true = black, false = white
+        const auto mode = ctx->renderer->getRenderMode();
+        if (mode == GfxRenderer::BW) {
+          ctx->renderer->drawPixel(outX, destY, gray < 128);  // true = black, false = white
+        } else {
+          const auto pixel =
+              grayPlanePixel(gray >> 6, mode == GfxRenderer::GRAYSCALE_MSB, ctx->renderer->grayPlanesAreAbsolute());
+          if (pixel.write) ctx->renderer->drawPixel(outX, destY, pixel.black);
+        }
       }
       // alpha < 128: transparent — leave the reader page pixel intact
     }
@@ -208,6 +261,71 @@ std::string recentTitleForPath(const std::string& path) {
   return book == books.end() ? std::string{} : book->title;
 }
 
+RecentBook recentBookForPath(const std::string& path) {
+  const auto& books = RECENT_BOOKS.getBooks();
+  const auto book =
+      std::find_if(books.begin(), books.end(), [&path](const RecentBook& candidate) { return candidate.path == path; });
+  if (book != books.end()) {
+    return *book;
+  }
+
+  RecentBook loadedBook = RECENT_BOOKS.getDataFromBook(path);
+  if (loadedBook.title.empty()) {
+    loadedBook.title = filenameFromPath(path);
+  }
+  return loadedBook;
+}
+
+std::string bookStatsCachePathFor(const std::string& path) {
+  if (FsHelpers::hasEpubExtension(path)) {
+    return Epub::cachePathForFilePath(path, "/.crosspoint");
+  }
+  if (FsHelpers::hasXtcExtension(path)) {
+    return Xtc(path, "/.crosspoint").getCachePath();
+  }
+  return {};
+}
+
+BookReadingStats loadBookStatsForPath(const std::string& path) {
+  const std::string cachePath = bookStatsCachePathFor(path);
+  if (cachePath.empty()) {
+    return BookReadingStats{};
+  }
+  BookReadingStats stats = BookReadingStats::load(cachePath);
+  if (!BookStatsTracking::isEnabled(cachePath)) {
+    BookReadingStats paceOnly;
+    paceOnly.setAverageForwardPageMillis(stats.averageForwardPageMillis());
+    paceOnly.paceSampleCount = stats.paceSampleCount;
+    paceOnly.estimatedTimeLeftSeconds = stats.estimatedTimeLeftSeconds;
+    return paceOnly;
+  }
+  return stats;
+}
+
+std::string loadChapterTitleForPath(const std::string& path) {
+  if (!FsHelpers::hasEpubExtension(path)) {
+    return {};
+  }
+
+  Epub epub(path, "/.crosspoint");
+  if (!epub.load(false, true, Epub::XLocationLoadMode::Skip)) {
+    return {};
+  }
+
+  EpubReaderUtils::Progress progress;
+  if (!EpubReaderUtils::loadProgress(epub, progress, "SLP")) {
+    return {};
+  }
+
+  const auto spineItem = epub.getSpineItem(progress.spineIndex);
+  if (spineItem.tocIndex < 0) {
+    return {};
+  }
+
+  const auto tocItem = epub.getTocItem(spineItem.tocIndex);
+  return tocItem.title;
+}
+
 enum class OverlayDrawResult : uint8_t { NotFound, Drawn, Failed };
 
 enum class SleepImageMode : uint8_t { Custom, Overlay };
@@ -215,29 +333,93 @@ enum class SleepImageMode : uint8_t { Custom, Overlay };
 struct SleepImageSelection {
   std::string path;
   bool isPng = false;
+  ImageFolderIndex::Selection rotation;
 };
+
+// FAT timestamps can stay unchanged on no-RTC devices, including same-sized
+// replacements. Read sequentially into a bounded stack chunk so cache identity
+// reflects the actual content without retaining another image in RAM.
+bool sleepImageFingerprint(FsFile& file, uint64_t& hash) {
+  if (!file.seek(0)) {
+    LOG_ERR("SLP", "Failed to rewind sleep image for fingerprint");
+    return false;
+  }
+  hash = 14695981039346656037ULL;
+  uint8_t chunk[256];
+  size_t remaining = file.size();
+  size_t sinceYield = 0;
+  while (remaining > 0) {
+    const size_t count = std::min(remaining, sizeof(chunk));
+    if (file.read(chunk, count) != static_cast<int>(count)) {
+      LOG_ERR("SLP", "Failed to read sleep image for fingerprint");
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      hash ^= chunk[i];
+      hash *= 1099511628211ULL;
+    }
+    remaining -= count;
+    sinceYield += count;
+    if (sinceYield >= 65536) {
+      vTaskDelay(1);
+      sinceYield = 0;
+    }
+  }
+  // The converter parses from the start; do not leave callers at EOF.
+  if (file.seek(0)) return true;
+  LOG_ERR("SLP", "Failed to rewind fingerprinted sleep image");
+  return false;
+}
 
 bool isBmpSleepImagePath(const std::string& path) { return FsHelpers::hasBmpExtension(path); }
 
 bool isPngSleepImagePath(const std::string& path) { return FsHelpers::hasPngExtension(path); }
 
-bool openPreferredSleepDirectory(FsFile& dir, const char*& sleepDir) {
-  sleepDir = nullptr;
-  dir = Storage.open("/.sleep");
+bool tryOpenSleepDirectory(FsFile& dir, std::string& sleepDir, const std::string& candidate) {
+  if (candidate.empty()) {
+    return false;
+  }
+
+  dir = Storage.open(candidate.c_str());
   if (dir && dir.isDirectory()) {
-    sleepDir = "/.sleep";
+    sleepDir = candidate;
     return true;
   }
 
-  if (dir) dir.close();
-  dir = Storage.open("/sleep");
-  if (dir && dir.isDirectory()) {
-    sleepDir = "/sleep";
-    return true;
+  if (dir) {
+    dir.close();
   }
-
-  if (dir) dir.close();
   return false;
+}
+
+bool resolvePreferredSleepDirectory(std::string& sleepDir) {
+  sleepDir.clear();
+
+  const auto folderExists = [&sleepDir](const std::string& candidate) {
+    if (candidate.empty() || !Storage.exists(candidate.c_str())) return false;
+    sleepDir = candidate;
+    return true;
+  };
+
+  if (folderExists(APP_STATE.preferredSleepFolderPath)) return true;
+
+  if (!APP_STATE.preferredSleepFolderPath.empty()) {
+    LOG_INF("SLP", "Preferred sleep folder missing, falling back: %s", APP_STATE.preferredSleepFolderPath.c_str());
+  }
+
+  char defaultSleepDir[16];
+  if (FsHelpers::resolveRootDirectoryIgnoreCase("/.sleep", defaultSleepDir, sizeof(defaultSleepDir)) &&
+      folderExists(defaultSleepDir)) {
+    return true;
+  }
+  return FsHelpers::resolveRootDirectoryIgnoreCase("/sleep", defaultSleepDir, sizeof(defaultSleepDir)) &&
+         folderExists(defaultSleepDir);
+}
+
+bool openPreferredSleepDirectory(FsFile& dir, std::string& sleepDir) {
+  if (!resolvePreferredSleepDirectory(sleepDir)) return false;
+
+  return tryOpenSleepDirectory(dir, sleepDir, sleepDir);
 }
 
 bool selectPinnedSleepImage(SleepImageMode mode, SleepImageSelection& selection) {
@@ -272,16 +454,45 @@ bool selectPinnedSleepImage(SleepImageMode mode, SleepImageSelection& selection)
   return false;
 }
 
-bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection) {
+bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection, bool validateBmpHeaders = false,
+                            bool bmpOnly = false) {
+  selection.rotation = {};
   FsFile dir;
-  const char* sleepDir = nullptr;
-  if (!openPreferredSleepDirectory(dir, sleepDir)) {
-    return false;
-  }
+  std::string sleepDir;
+  if (!resolvePreferredSleepDirectory(sleepDir)) return false;
 
-  const bool allowPng = mode == SleepImageMode::Overlay;
-  std::vector<std::string> files;
-  files.reserve(16);
+  const bool allowPng = mode == SleepImageMode::Overlay && !bmpOnly;
+  ImageFolderIndex::Selection indexedSelection;
+  if (ImageFolderIndex::selectShuffled(sleepDir, mode == SleepImageMode::Overlay, validateBmpHeaders, indexedSelection,
+                                       bmpOnly)) {
+    selection.path = std::move(indexedSelection.path);
+    selection.isPng = indexedSelection.isPng;
+    APP_STATE.pushRecentSleep(indexedSelection.index);
+    APP_STATE.saveToFile();
+    selection.rotation = std::move(indexedSelection);
+    return true;
+  }
+  // An exhausted retry subset must not bypass the deck through a random scan.
+  if (indexedSelection.noEligibleRemaining) return false;
+
+  // Cache creation is best-effort. Reopen the directory only for the legacy
+  // reservoir fallback when the cache could not be loaded or written.
+  if (!openPreferredSleepDirectory(dir, sleepDir)) return false;
+
+  // Keep one reservoir for every candidate and one that excludes recent images.
+  // This avoids holding the whole directory in RAM or opening every BMP just to
+  // parse its header before picking one.
+  std::string nonRecentPath;
+  uint16_t candidateCount = 0;
+  uint16_t selectedIndex = 0;
+  uint16_t nonRecentCount = 0;
+  uint16_t nonRecentIndex = 0;
+  const uint8_t recentWindow = std::min(APP_STATE.recentSleepFill, CrossPointState::SLEEP_RECENT_COUNT);
+  const auto setSleepImagePath = [&](std::string& path, std::string_view filename) {
+    path = sleepDir;
+    path += '/';
+    path.append(filename.data(), filename.size());
+  };
   char name[500];
   for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
     if (file.isDirectory()) {
@@ -290,8 +501,8 @@ bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection)
     }
 
     file.getName(name, sizeof(name));
-    std::string filename(name);
-    if (filename.empty() || filename[0] == '.') {
+    const std::string_view filename(name);
+    if (filename.empty() || filename.front() == '.') {
       file.close();
       continue;
     }
@@ -303,37 +514,57 @@ bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection)
       continue;
     }
 
-    if (isBmp) {
+    // The normal path defers this SD read until after selection so folders with
+    // many wallpapers stay fast. Only use the slower validation pass after a
+    // selected BMP failed to render.
+    if (isBmp && validateBmpHeaders) {
       Bitmap bitmap(file);
       const BmpReaderError parseResult = bitmap.parseHeaders();
       if (parseResult != BmpReaderError::Ok) {
-        LOG_ERR("SLP", "Skipping invalid BMP sleep image %s/%s: %s", sleepDir, filename.c_str(),
-                Bitmap::errorToString(parseResult));
+        LOG_ERR("SLP", "Skipping invalid BMP sleep image %s/%.*s: %s", sleepDir.c_str(),
+                static_cast<int>(filename.size()), filename.data(), Bitmap::errorToString(parseResult));
         file.close();
         continue;
       }
     }
 
-    files.emplace_back(std::move(filename));
+    if (candidateCount == UINT16_MAX) {
+      file.close();
+      continue;
+    }
+
+    candidateCount++;
+    const uint16_t candidateIndex = candidateCount - 1;
+    if (random(candidateCount) == 0) {
+      setSleepImagePath(selection.path, filename);
+      selectedIndex = candidateIndex;
+    }
+
+    if (!APP_STATE.isRecentSleep(candidateIndex, recentWindow)) {
+      nonRecentCount++;
+      if (random(nonRecentCount) == 0) {
+        setSleepImagePath(nonRecentPath, filename);
+        nonRecentIndex = candidateIndex;
+      }
+    }
     file.close();
   }
   dir.close();
 
-  if (files.empty()) {
+  if (candidateCount == 0) {
     return false;
   }
 
-  const uint16_t fileCount = static_cast<uint16_t>(std::min(files.size(), static_cast<size_t>(UINT16_MAX)));
-  const uint8_t window =
-      static_cast<uint8_t>(std::min(static_cast<size_t>(APP_STATE.recentSleepFill), files.size() - 1));
-  auto randomFileIndex = static_cast<uint16_t>(random(fileCount));
-  for (uint8_t attempt = 0; attempt < 20 && APP_STATE.isRecentSleep(randomFileIndex, window); attempt++) {
-    randomFileIndex = static_cast<uint16_t>(random(fileCount));
+  if (nonRecentCount > 0) {
+    selection.path = std::move(nonRecentPath);
+    selectedIndex = nonRecentIndex;
   }
 
-  APP_STATE.pushRecentSleep(randomFileIndex);
+  // With fewer images than the recent-history window, every candidate can be
+  // recent. Fall back to the all-candidates reservoir so a custom sleep screen
+  // still renders.
+  APP_STATE.pushRecentSleep(selectedIndex);
   APP_STATE.saveToFile();
-  selection.path = std::string(sleepDir) + "/" + files[randomFileIndex];
   selection.isPng = FsHelpers::hasPngExtension(selection.path);
   return true;
 }
@@ -342,37 +573,38 @@ bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection)
 
 void SleepActivity::onEnter() {
   Activity::onEnter();
+  monochromeFrame = false;
+  const bool renderQuickResume = SETTINGS.usesQuickResumeSleep(fromTimeout);
 
-  // Quick Resume on auto-sleep: when we're auto-sleeping (timeout fired) from
-  // inside a book and the user has enabled the setting, take the dedicated
-  // path that leaves the reader page on the panel and lets main.cpp dump the
-  // framebuffer for next-boot restoration. Manual power-button sleeps fall
-  // through to the normal sleep screens regardless of this setting so the
-  // user can still glance the cover / wallpaper they configured.
-  if (fromTimeout && APP_STATE.lastSleepFromReader && SETTINGS.quickResumeOnTimeout != 0) {
-    renderQuickResumeSleepScreen();
-    return;
+  // Sleep screens draw directly, outside ActivityManager's normal render path.
+  // Quick Resume and Page Overlay retain the current screen, including its
+  // Night Mode output. Generated sleep screens use their normal polarity.
+  const bool retainPageColors = renderQuickResume || SETTINGS.sleepScreen == CrossPointSettings::OVERLAY;
+  display.setInverted(retainPageColors && SETTINGS.screenInverted != 0);
+
+  if (renderQuickResume) {
+    return renderLastScreenSleepScreen();
   }
 
-  overlayPageBufferStored = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::OVERLAY &&
-                            APP_STATE.lastSleepFromReader && renderer.storeBwBuffer();
-  overlayPageBufferTrusted = overlayPageBufferStored && canSnapshotOverlayBackground;
-
-  // Show the popup in the reader's orientation when sleep starts from an open book.
-  // Reset to portrait afterwards so the sleep screen renderer keeps its existing layout.
-  if (APP_STATE.lastSleepFromReader) {
-    ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
-    GUI.drawPopup(renderer, tr(STR_ENTERING_SLEEP));
-    renderer.setOrientation(GfxRenderer::Orientation::Portrait);
-  } else {
-    GUI.drawPopup(renderer, tr(STR_ENTERING_SLEEP));
+  const auto sleepScreen = SETTINGS.sleepScreen;
+  const bool sleepScreenUsesRecentBooks = sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::READING_STATS_SLEEP ||
+                                          sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::MINIMAL_SLEEP ||
+                                          sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::MINIMAL_STATS_SLEEP ||
+                                          sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
+  const std::string& recentBookPath = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+  if (sleepScreenUsesRecentBooks && !recentBookPath.empty()) {
+    RECENT_BOOKS.ensureLoaded();
   }
 
-  switch (SETTINGS.sleepScreen) {
+  if (!sleepPopupShown) showSleepPopup();
+  if (APP_STATE.lastSleepFromReader) renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+
+  switch (sleepScreen) {
     case (CrossPointSettings::SLEEP_SCREEN_MODE::BLANK):
       return renderBlankSleepScreen();
     case (CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM):
       return renderCustomSleepScreen();
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::COVER_OVERLAY):
     case (CrossPointSettings::SLEEP_SCREEN_MODE::COVER):
       return renderCoverSleepScreen();
     case (CrossPointSettings::SLEEP_SCREEN_MODE::COVER_CUSTOM):
@@ -384,47 +616,166 @@ void SleepActivity::onEnter() {
     case (CrossPointSettings::SLEEP_SCREEN_MODE::OVERLAY):
       return renderOverlaySleepScreen();
     case (CrossPointSettings::SLEEP_SCREEN_MODE::READING_STATS_SLEEP):
+      if (!BookStatsTracking::isEnabled(bookStatsCachePathFor(recentBookPath))) return renderMinimalSleepScreen();
       return renderReadingStatsSleepScreen();
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::MINIMAL_SLEEP):
+      return renderMinimalSleepScreen();
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::MINIMAL_STATS_SLEEP):
+      if (!BookStatsTracking::isEnabled(bookStatsCachePathFor(recentBookPath))) return renderMinimalSleepScreen();
+      return renderMinimalStatsSleepScreen();
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP):
+      return renderDashboardSleepScreen();
     default:
       return renderDefaultSleepScreen();
   }
 }
 
-void SleepActivity::renderCustomSleepScreen() const {
-  SleepImageSelection selection;
-  if (selectPinnedSleepImage(SleepImageMode::Custom, selection) ||
-      selectRandomSleepImage(SleepImageMode::Custom, selection)) {
-    FsFile file;
-    if (Storage.openFileForRead("SLP", selection.path, file)) {
-      LOG_INF("SLP", "Loading custom sleep image: %s", selection.path.c_str());
-      delay(100);
-      Bitmap bitmap(file, true);
-      if (bitmap.parseHeaders() == BmpReaderError::Ok) {
-        renderBitmapSleepScreen(bitmap);
-        return;
+void SleepActivity::showSleepPopup() {
+  const auto orientation = renderer.getOrientation();
+  if (APP_STATE.lastSleepFromReader) renderer.setOrientation(sleepPopupOrientation);
+  // Leave only the panel showing the popup when the final screen needs these pixels.
+  const bool quickResume = SETTINGS.usesQuickResumeSleep(fromTimeout);
+  const bool overlay = SETTINGS.sleepScreen == CrossPointSettings::OVERLAY && !quickResume;
+  const char* message = tr(STR_ENTERING_SLEEP);
+  if (GUI.drawPopup(renderer, message, overlay || quickResume).width > 0) {
+    overlayBackgroundAvailable = overlay;
+  } else if (quickResume) {
+    renderLastScreenSleepScreen();
+  } else {
+    // No scratch for the popup rectangle. Show feedback and rebuild the page on entry.
+    GUI.drawPopup(renderer, message);
+  }
+  renderer.setOrientation(orientation);
+  sleepPopupShown = true;
+}
+
+bool SleepActivity::rendersBeforeExit() const {
+  // Quick Resume handles a visible reader page before plugin preparation.
+  if (SETTINGS.usesQuickResumeSleep(fromTimeout)) return false;
+  // Keep the reader's cleanup first on devices without PSRAM. Covers and custom
+  // images can otherwise compete with the reader for scarce internal memory.
+  if (!psramHeapAvailable()) return false;
+  switch (SETTINGS.sleepScreen) {
+    case CrossPointSettings::SLEEP_SCREEN_MODE::DARK:
+    case CrossPointSettings::SLEEP_SCREEN_MODE::LIGHT:
+    case CrossPointSettings::SLEEP_SCREEN_MODE::BLANK:
+    case CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM:
+      return true;
+    case CrossPointSettings::SLEEP_SCREEN_MODE::COVER:
+    case CrossPointSettings::SLEEP_SCREEN_MODE::COVER_CUSTOM: {
+      if (SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::COVER_CUSTOM &&
+          !APP_STATE.lastSleepFromReader) {
+        return true;
       }
-      LOG_ERR("SLP", "Failed to parse custom sleep BMP: %s", selection.path.c_str());
-    } else {
-      LOG_ERR("SLP", "Failed to open custom sleep image: %s", selection.path.c_str());
+      const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+      if (path.empty()) return true;
+      // Uncached covers still need the memory and file handles released on exit.
+      const bool cropped = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
+      return !SleepCoverAssets::cachedCoverPathFor(path, cropped, bookCoverToneProfile(renderer)).empty();
     }
+    default:
+      // Stats and overlay screens need the latest persisted reader state.
+      return false;
+  }
+}
+
+bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
+  FsFile file;
+  if (!Storage.openFileForRead("SLP", path, file)) {
+    LOG_ERR("SLP", "Failed to open custom sleep image: %s", path.c_str());
+    return false;
+  }
+  LOG_INF("SLP", "Loading custom sleep image: %s", path.c_str());
+  const auto toneProfile =
+      imageToneProfile(renderer.supportsAbsoluteGrayscale() &&
+                       SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER);
+  const bool crop = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
+  uint64_t fingerprint = 0;
+  if (!sleepImageFingerprint(file, fingerprint)) {
+    file.close();
+    return false;
+  }
+  // Rebuild when the image, screen bounds, sizing mode or tone mapping changes.
+  const std::string key = path + '|' + std::to_string(fingerprint) + '|' + std::to_string(renderer.getScreenWidth()) +
+                          'x' + std::to_string(renderer.getScreenHeight()) + (crop ? "|c" : "|f") +
+                          coverToneSuffix(toneProfile) + "|v2";
+  const std::string cachePath = "/.crosspoint/sleep_" + std::to_string(std::hash<std::string>{}(key)) + ".bmp";
+  if (!Storage.exists(cachePath.c_str())) {
+    const std::string tmpPath = cachePath + ".tmp";
+    FsFile out;
+    bool ok = Storage.openFileForWrite("SLP", tmpPath, out) &&
+              BmpToBmpConverter::bmpFileToBmpStream(file, out, renderer.getScreenWidth(), renderer.getScreenHeight(),
+                                                    crop, toneProfile);
+    if (out.isOpen()) ok = out.close() && ok;
+    if (ok) ok = Storage.rename(tmpPath.c_str(), cachePath.c_str());
+    if (!ok) {
+      LOG_ERR("SLP", "Failed to convert custom sleep BMP: %s", path.c_str());
+      Storage.remove(tmpPath.c_str());
+    }
+  }
+  // SdFat permits only one reader per path. Release the source before reading
+  // either the converted BMP or the original as an allocation/write fallback.
+  file.close();
+  if (Storage.openFileForRead("SLP", cachePath, file)) {
+    Bitmap bitmap(file);
+    const bool success = bitmap.parseHeaders() == BmpReaderError::Ok && renderBitmapSleepScreen(bitmap);
+    file.close();
+    if (success) return true;
+    LOG_ERR("SLP", "Failed to render cached sleep BMP: %s", cachePath.c_str());
+    Storage.remove(cachePath.c_str());
+  }
+  LOG_INF("SLP", "Drawing custom sleep BMP directly: %s", path.c_str());
+  if (!Storage.openFileForRead("SLP", path, file)) return false;
+  Bitmap bitmap(file, true, toneProfile);
+  const auto result = bitmap.parseHeaders();
+  if (result != BmpReaderError::Ok) {
+    LOG_ERR("SLP", "Failed to parse custom sleep BMP %s: %s", path.c_str(), Bitmap::errorToString(result));
+    file.close();
+    return false;
+  }
+  const bool success = renderBitmapSleepScreen(bitmap);
+  file.close();
+  return success;
+}
+
+void SleepActivity::renderCustomSleepScreen() const {
+  const auto tryRenderSelection = [&](const SleepImageSelection& image) {
+    const bool displayed = renderCustomSleepBmp(image.path);
+    ImageFolderIndex::recordSleepAttempt(image.rotation, displayed);
+    return displayed;
+  };
+
+  SleepImageSelection selection;
+  if (selectPinnedSleepImage(SleepImageMode::Custom, selection) && tryRenderSelection(selection)) {
+    return;
+  }
+
+  if (selectRandomSleepImage(SleepImageMode::Custom, selection) && tryRenderSelection(selection)) {
+    return;
+  }
+
+  // A corrupt BMP should not make an otherwise valid custom folder fall back
+  // to the dark default screen. Re-scan only on this error path and choose
+  // from the files whose headers are valid.
+  if (!selection.path.empty() && selectRandomSleepImage(SleepImageMode::Custom, selection, true) &&
+      tryRenderSelection(selection)) {
+    return;
   }
 
   // Look for sleep.bmp on the root of the sd card to determine if we should
   // render a custom sleep screen instead of the default.
-  FsFile file;
-  if (Storage.openFileForRead("SLP", "/sleep.bmp", file)) {
-    Bitmap bitmap(file, true);
-    if (bitmap.parseHeaders() == BmpReaderError::Ok) {
-      LOG_DBG("SLP", "Loading: /sleep.bmp");
-      renderBitmapSleepScreen(bitmap);
-      return;
-    }
-  }
+  if (renderCustomSleepBmp("/sleep.bmp")) return;
 
   renderDefaultSleepScreen();
 }
 
+// Sleep screens paint with a single HALF refresh (stock parity): the OEM X4
+// firmware's only clean refresh in normal operation is the single-pass 0xD7
+// sequence, used once for the sleep image. It never runs the multi-flash GC
+// waveform (0xF7) that FULL_REFRESH selects (#2471's blinking complaint).
 void SleepActivity::renderDefaultSleepScreen() const {
+  // Page Overlay can fall back here after keeping the reader's Night Mode.
+  display.setInverted(false);
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
@@ -434,46 +785,63 @@ void SleepActivity::renderDefaultSleepScreen() const {
   renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 95, tr(STR_SLEEPING));
 
   // Make sleep screen dark unless light is selected in settings
-  if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::LIGHT) {
+  const bool lightSleepScreen = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::LIGHT;
+  if (!lightSleepScreen) {
     renderer.invertScreen();
   }
 
+#ifdef CROSSINK_SHOW_SLEEP_BUILD_INFO
+  const std::string buildInfo = std::string(CROSSINK_BUILD_ENV) + " " + AppVersion::version();
+  const std::string visibleBuildInfo =
+      renderer.truncatedText(SMALL_FONT_ID, buildInfo.c_str(), pageWidth - sleepBuildInfoSideMargin * 2);
+  renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 118, visibleBuildInfo.c_str(), lightSleepScreen);
+#endif
+
   renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+  monochromeFrame = true;
 }
 
-void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap) const {
+SleepActivity::BitmapPlacement SleepActivity::prepareSleepBitmap(Bitmap& bitmap) const {
   int x, y;
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
   float cropX = 0, cropY = 0;
 
-  LOG_DBG("SLP", "bitmap %d x %d, screen %d x %d", bitmap.getWidth(), bitmap.getHeight(), pageWidth, pageHeight);
+  // Average source pixels before dithering on the screen-sized grid: skipping
+  // pixels can erase thin details, while resizing dithered pixels creates seams.
+  const bool fit = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::FIT;
+  if ((fit && (bitmap.getWidth() > pageWidth || bitmap.getHeight() > pageHeight)) ||
+      (!fit && bitmap.getToneProfile() == ImageToneProfile::PiccoCover && bitmap.getWidth() > pageWidth &&
+       bitmap.getHeight() > pageHeight)) {
+    const float scaleX = static_cast<float>(pageWidth) / bitmap.getWidth();
+    const float scaleY = static_cast<float>(pageHeight) / bitmap.getHeight();
+    const float scale = fit ? std::min(scaleX, scaleY) : std::max(scaleX, scaleY);
+    const int targetWidth = static_cast<int>(std::floor((bitmap.getWidth() - 1) * scale)) + 1;
+    const int targetHeight = static_cast<int>(std::floor((bitmap.getHeight() - 1) * scale)) + 1;
+    bitmap.setDitheredOutputSize(targetWidth, targetHeight);
+  }
+
   if (bitmap.getWidth() > pageWidth || bitmap.getHeight() > pageHeight) {
     // image will scale, make sure placement is right
     float ratio = static_cast<float>(bitmap.getWidth()) / static_cast<float>(bitmap.getHeight());
     const float screenRatio = static_cast<float>(pageWidth) / static_cast<float>(pageHeight);
 
-    LOG_DBG("SLP", "bitmap ratio: %f, screen ratio: %f", ratio, screenRatio);
     if (ratio > screenRatio) {
       // image wider than viewport ratio, scaled down image needs to be centered vertically
       if (SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP) {
         cropX = 1.0f - (screenRatio / ratio);
-        LOG_DBG("SLP", "Cropping bitmap x: %f", cropX);
         ratio = (1.0f - cropX) * static_cast<float>(bitmap.getWidth()) / static_cast<float>(bitmap.getHeight());
       }
       x = 0;
       y = std::round((static_cast<float>(pageHeight) - static_cast<float>(pageWidth) / ratio) / 2);
-      LOG_DBG("SLP", "Centering with ratio %f to y=%d", ratio, y);
     } else {
       // image taller than viewport ratio, scaled down image needs to be centered horizontally
       if (SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP) {
         cropY = 1.0f - (ratio / screenRatio);
-        LOG_DBG("SLP", "Cropping bitmap y: %f", cropY);
         ratio = static_cast<float>(bitmap.getWidth()) / ((1.0f - cropY) * static_cast<float>(bitmap.getHeight()));
       }
       x = std::round((static_cast<float>(pageWidth) - static_cast<float>(pageHeight) * ratio) / 2);
       y = 0;
-      LOG_DBG("SLP", "Centering with ratio %f to x=%d", ratio, x);
     }
   } else {
     // center the image
@@ -481,195 +849,254 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap) const {
     y = (pageHeight - bitmap.getHeight()) / 2;
   }
 
-  LOG_DBG("SLP", "drawing to %d x %d", x, y);
+  return {x, y, pageWidth, pageHeight, cropX, cropY};
+}
+
+bool SleepActivity::drawSleepBitmap(Bitmap& bitmap, const BitmapPlacement& placement) const {
+  if (bitmap.rewindToData() != BmpReaderError::Ok) {
+    LOG_ERR("SLP", "Failed to rewind sleep image");
+    return false;
+  }
+  const auto mode = renderer.getRenderMode();
+  const bool filtered = SETTINGS.sleepScreenCoverFilter != CrossPointSettings::NO_FILTER;
+  // A filtered cover is monochrome in both absolute gray planes. Switching
+  // the render mode to BW here would cancel the active grayscale session.
+  renderer.clearScreen(mode == GfxRenderer::BW || renderer.grayPlanesAreAbsolute() ? 0xFF : 0x00);
+  const bool success = renderer.drawBitmap(bitmap, placement.x, placement.y, placement.width, placement.height,
+                                           placement.cropX, placement.cropY, filtered);
+  if (SETTINGS.sleepScreenCoverFilter == CrossPointSettings::INVERTED_BLACK_AND_WHITE) renderer.invertScreen();
+  return success;
+}
+
+bool SleepActivity::renderBitmapSleepScreen(Bitmap& bitmap) const {
+  const auto placement = prepareSleepBitmap(bitmap);
   renderer.clearScreen();
 
   const bool hasGreyscale = bitmap.hasGreyscale() &&
                             SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER;
+  const bool absolute = renderer.supportsAbsoluteGrayscale();
+  const bool direct = absolute && renderer.supportsDirectGrayscale();
 
-  renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
-
-  if (SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::INVERTED_BLACK_AND_WHITE) {
-    renderer.invertScreen();
+  // Direct grayscale consumes only the two complete gray planes. Other modes
+  // still need the B/W base, so only Direct can skip this extra image decode.
+  if (!hasGreyscale || !direct) {
+    if (!drawSleepBitmap(bitmap, placement)) return false;
   }
 
-  renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
-
-  if (hasGreyscale) {
-    bitmap.rewindToData();
-    renderer.clearScreen(0x00);
-    renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-    renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
-    renderer.copyGrayscaleLsbBuffers();
-
-    bitmap.rewindToData();
-    renderer.clearScreen(0x00);
-    renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
-    renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
-    renderer.copyGrayscaleMsbBuffers();
-
-    renderer.displayGrayBuffer(TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
-    renderer.setRenderMode(GfxRenderer::BW);
+  if (!hasGreyscale) {
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+    monochromeFrame = true;
+    return true;
   }
+
+  // Prefer the Direct waveform where the panel implements it: it folds the B/W
+  // base into the grayscale pass rather than pushing a separate base refresh
+  // first. Cover tone selection is independent of the panel refresh mode.
+  if (absolute) {
+    if (!(direct ? renderer.displayDirectGrayscaleBase() : renderer.displayAbsoluteGrayscaleBase())) return false;
+  } else {
+    renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
+  }
+
+  for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+    renderer.setRenderMode(mode);
+    if (!drawSleepBitmap(bitmap, placement)) {
+      renderer.setRenderMode(GfxRenderer::BW);
+      return false;
+    }
+    if (mode == GfxRenderer::GRAYSCALE_LSB)
+      renderer.copyGrayscaleLsbBuffers();
+    else
+      renderer.copyGrayscaleMsbBuffers();
+  }
+  renderer.displayGrayBuffer(TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+  renderer.setRenderMode(GfxRenderer::BW);
+  return true;
 }
 
 void SleepActivity::renderCoverSleepScreen() const {
-  void (SleepActivity::*renderNoCoverSleepScreen)() const;
-  switch (SETTINGS.sleepScreen) {
-    case (CrossPointSettings::SLEEP_SCREEN_MODE::COVER_CUSTOM):
-      renderNoCoverSleepScreen = &SleepActivity::renderCustomSleepScreen;
-      break;
-    default:
-      renderNoCoverSleepScreen = &SleepActivity::renderDefaultSleepScreen;
-      break;
+  const auto renderNoCoverSleepScreen = [this]() {
+    if (SETTINGS.sleepScreen == CrossPointSettings::COVER_OVERLAY)
+      renderOverlaySleepScreen();
+    else if (SETTINGS.sleepScreen == CrossPointSettings::COVER_CUSTOM)
+      renderCustomSleepScreen();
+    else
+      renderDefaultSleepScreen();
+  };
+
+  const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+  if (path.empty()) {
+    return renderNoCoverSleepScreen();
   }
 
-  if (APP_STATE.openEpubPath.empty()) {
-    return (this->*renderNoCoverSleepScreen)();
-  }
-
-  std::string coverBmpPath;
+  const auto toneProfile = bookCoverToneProfile(renderer);
   bool cropped = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
-
-  // Check if the current book is XTC, TXT, or EPUB
-  if (FsHelpers::hasXtcExtension(APP_STATE.openEpubPath)) {
-    // Handle XTC file
-    Xtc lastXtc(APP_STATE.openEpubPath, "/.crosspoint");
-    if (!lastXtc.load()) {
-      LOG_ERR("SLP", "Failed to load last XTC");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    if (!lastXtc.generateCoverBmp()) {
-      LOG_ERR("SLP", "Failed to generate XTC cover bmp");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    coverBmpPath = lastXtc.getCoverBmpPath();
-  } else if (FsHelpers::hasTxtExtension(APP_STATE.openEpubPath)) {
-    // Handle TXT file - looks for cover image in the same folder
-    Txt lastTxt(APP_STATE.openEpubPath, "/.crosspoint");
-    if (!lastTxt.load()) {
-      LOG_ERR("SLP", "Failed to load last TXT");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    if (!lastTxt.generateCoverBmp()) {
-      LOG_ERR("SLP", "No cover image found for TXT file");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    coverBmpPath = lastTxt.getCoverBmpPath();
-  } else if (FsHelpers::hasEpubExtension(APP_STATE.openEpubPath)) {
-    // Handle EPUB file
-    Epub lastEpub(APP_STATE.openEpubPath, "/.crosspoint");
-    // Skip loading css since we only need metadata here
-    if (!lastEpub.load(true, true)) {
-      LOG_ERR("SLP", "Failed to load last epub");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    if (!lastEpub.generateCoverBmp(cropped)) {
-      LOG_ERR("SLP", "Failed to generate cover bmp");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    coverBmpPath = lastEpub.getCoverBmpPath(cropped);
-  } else {
-    return (this->*renderNoCoverSleepScreen)();
+  bool sourceBitmap = false;
+  std::string coverBmpPath = SleepCoverAssets::cachedCoverPathFor(path, cropped, toneProfile, &sourceBitmap);
+  if (coverBmpPath.empty() && SleepCoverAssets::prepareFullCoverForPath(path, cropped, &renderer, toneProfile)) {
+    coverBmpPath = SleepCoverAssets::cachedCoverPathFor(path, cropped, toneProfile, &sourceBitmap);
+  }
+  if (coverBmpPath.empty()) {
+    return renderNoCoverSleepScreen();
   }
 
   FsFile file;
   if (Storage.openFileForRead("SLP", coverBmpPath, file)) {
-    Bitmap bitmap(file);
+    // Converted caches already contain panel levels; copied BMPs and XTC covers contain source levels.
+    const bool useImageLevels = toneProfile != ImageToneProfile::Legacy;
+    Bitmap bitmap(file, useImageLevels, sourceBitmap ? toneProfile : imageToneProfile(useImageLevels));
     if (bitmap.parseHeaders() == BmpReaderError::Ok) {
       LOG_DBG("SLP", "Rendering sleep cover: %s", coverBmpPath.c_str());
-      renderBitmapSleepScreen(bitmap);
-      return;
+      if (SETTINGS.sleepScreen == CrossPointSettings::COVER_OVERLAY) {
+        renderOverlaySleepScreen(&bitmap);
+        file.close();
+        return;
+      }
+      const bool success = renderBitmapSleepScreen(bitmap);
+      file.close();
+      if (success) return;
     }
   }
 
-  return (this->*renderNoCoverSleepScreen)();
+  file.close();
+  return renderNoCoverSleepScreen();
 }
 
 void SleepActivity::renderReadingStatsSleepScreen() const {
   BookReadingStats bookStats;
-  GlobalReadingStats globalStats = GlobalReadingStats::load();
   std::string bookTitle = tr(STR_READING_STATS);
+  float progressPercent = -1.0f;
 
-  const std::string& path = APP_STATE.openEpubPath;
+  const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
   if (!path.empty()) {
     const std::string recentTitle = recentTitleForPath(path);
     bookTitle = recentTitle.empty() ? filenameFromPath(path) : recentTitle;
 
-    if (FsHelpers::hasEpubExtension(path)) {
-      const std::string cachePath = "/.crosspoint/epub_" + std::to_string(std::hash<std::string>{}(path));
-      bookStats = BookReadingStats::load(cachePath);
-    }
+    bookStats = loadBookStatsForPath(path);
+    progressPercent = RecentBookProgress::loadPercent(recentBookForPath(path));
   }
 
-  renderBookStatsView(renderer, nullptr, bookTitle, bookStats, globalStats, false);
+  if (!halClock.isAvailable()) {
+    const GlobalReadingStats deviceStats = GlobalReadingStats::load();
+    const bool hasSyncedStats = GlobalReadingStats::hasSyncedStats();
+    const GlobalReadingStats allDevicesStats =
+        hasSyncedStats ? GlobalReadingStats::loadAggregated(deviceStats) : GlobalReadingStats{};
+    renderNoRtcCombinedStatsPage(renderer, nullptr, bookTitle, bookStats, progressPercent, false, 0, deviceStats,
+                                 hasSyncedStats ? &allDevicesStats : nullptr, false);
+  } else {
+    renderPerBookStatsPage(renderer, nullptr, bookTitle, bookStats, progressPercent, false, 0, false, false, false);
+  }
+  if (!sleepCoverFilterInvertsGeneratedScreen()) {
+    renderer.invertScreen();
+  }
   renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+  monochromeFrame = true;
 }
 
-void SleepActivity::renderQuickResumeSleepScreen() const {
-  // Leave the framebuffer's existing reader-page content COMPLETELY intact —
-  // text, status bar, battery, progress bar, chapter title, percent. The
-  // user wants to see exactly the page they were on, including all chrome.
-  // We deliberately don't call hideOverlayBatteryStrip() here (which the
-  // OVERLAY sleep mode uses to wipe the stale battery glance) — Quick Resume
-  // is meant to look like the device just paused, not transitioned.
-  if (APP_STATE.lastSleepFromReader) {
-    ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
+void SleepActivity::renderMinimalSleepScreen() const {
+  const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+  if (path.empty()) {
+    return renderDefaultSleepScreen();
   }
 
-  // Crescent moon hint in the bottom-right corner. Bottom-right is safe
-  // regardless of whether the reader's status bar / chrome is visible —
-  // status-bar text and progress bar don't reach that corner under any
-  // status-bar setting. (Earlier the hint sat next to the percent text,
-  // but if the user has the status bar minimised or off, the hint would
-  // appear floating without context.)
-  //
-  // Crescent is drawn as two filled rounded rects: an outer black disc and
-  // an inner white cutout offset to the upper-right. Resembles the moon
-  // emoji and reads as "sleep" at a small size.
-  const int screenWidth = renderer.getScreenWidth();
-  const int screenHeight = renderer.getScreenHeight();
-  int orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft;
-  renderer.getOrientedViewableTRBL(&orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
-                                   &orientedMarginLeft);
-  constexpr int kMoonSize = 16;
-  constexpr int kMoonInset = 14;
-  const int moonX = screenWidth - orientedMarginRight - kMoonInset - kMoonSize;
-  const int moonY = screenHeight - orientedMarginBottom - kMoonInset - kMoonSize;
+  RecentBook book = recentBookForPath(path);
+  book.coverBmpPath = SleepCoverAssets::cachedMinimalCoverPathFor(path, renderer);
+  if (book.coverBmpPath.empty() && SleepCoverAssets::prepareMinimalCoverForPath(path, renderer)) {
+    book.coverBmpPath = SleepCoverAssets::cachedMinimalCoverPathFor(path, renderer);
+  }
 
-  // Outer dark disc.
-  renderer.fillRoundedRect(moonX, moonY, kMoonSize, kMoonSize, kMoonSize / 2, true, true, true, true, Color::Black);
-  // Inner white cutout — offset right and slightly smaller → left-facing crescent
-  // with the gap on the upper-right. The cutout intentionally pokes slightly
-  // outside the disc on the right; those overflow pixels just paint white over
-  // whatever was there (almost always white background already).
-  constexpr int kCutoutSize = 14;
-  constexpr int kCutoutOffsetX = 5;
-  constexpr int kCutoutOffsetY = -1;
-  renderer.fillRoundedRect(moonX + kCutoutOffsetX, moonY + kCutoutOffsetY, kCutoutSize, kCutoutSize, kCutoutSize / 2,
-                           true, true, true, true, Color::White);
-
+  const BookReadingStats bookStats = loadBookStatsForPath(path);
+  const float progressPercent = RecentBookProgress::loadPercent(book);
+  MinimalTheme theme;
+  theme.drawSleepScreen(renderer, book,
+                        BookStatsTracking::isEnabled(bookStatsCachePathFor(path)) ? &bookStats : nullptr,
+                        progressPercent, sleepCoverFilterInvertsGeneratedScreen());
   renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+  monochromeFrame = true;
+}
+
+void SleepActivity::renderMinimalStatsSleepScreen() const {
+  const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+  if (path.empty()) {
+    return renderDefaultSleepScreen();
+  }
+
+  RecentBook book = recentBookForPath(path);
+  book.coverBmpPath = SleepCoverAssets::cachedMinimalCoverPathFor(path, renderer, true);
+  if (book.coverBmpPath.empty() && SleepCoverAssets::prepareMinimalCoverForPath(path, renderer, true)) {
+    book.coverBmpPath = SleepCoverAssets::cachedMinimalCoverPathFor(path, renderer, true);
+  }
+
+  const BookReadingStats bookStats = loadBookStatsForPath(path);
+  const GlobalReadingStats globalStats = GlobalReadingStats::load();
+  const float progressPercent = RecentBookProgress::loadPercent(book);
+  MinimalTheme theme;
+  theme.drawStatsSleepScreen(renderer, book, &bookStats, &globalStats, progressPercent,
+                             sleepCoverFilterInvertsGeneratedScreen());
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+  monochromeFrame = true;
+}
+
+void SleepActivity::renderDashboardSleepScreen() const {
+  const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+  if (path.empty()) {
+    return renderDefaultSleepScreen();
+  }
+
+  RecentBook book = recentBookForPath(path);
+  const std::string fallbackCoverPath = book.coverBmpPath;
+  book.coverBmpPath = SleepCoverAssets::cachedDashboardCoverPathFor(path, renderer);
+  if (book.coverBmpPath.empty() && SleepCoverAssets::prepareDashboardCoverForPath(path, renderer)) {
+    book.coverBmpPath = SleepCoverAssets::cachedDashboardCoverPathFor(path, renderer);
+  }
+  if (book.coverBmpPath.empty()) {
+    book.coverBmpPath = fallbackCoverPath;
+  }
+
+  const BookReadingStats bookStats = loadBookStatsForPath(path);
+  const GlobalReadingStats globalStats = GlobalReadingStats::load();
+  const float progressPercent = RecentBookProgress::loadPercent(book);
+  const std::string chapterTitle = loadChapterTitleForPath(path);
+  DashboardTheme theme;
+  theme.drawSleepScreen(renderer, book, &bookStats, &globalStats, progressPercent, chapterTitle.c_str(),
+                        sleepCoverFilterInvertsGeneratedScreen());
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+  monochromeFrame = true;
+}
+
+void SleepActivity::renderLastScreenSleepScreen() const {
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer);
+  if (ReaderUtils::readerDarkModeEnabled()) {
+    renderer.drawImageInverted(MoonIcon, safe.x, safe.y + safe.height - MOONICON_HEIGHT, MOONICON_WIDTH,
+                               MOONICON_HEIGHT);
+  } else {
+    renderer.drawImage(MoonIcon, safe.x, safe.y + safe.height - MOONICON_HEIGHT, MOONICON_WIDTH, MOONICON_HEIGHT);
+  }
+  // Only the moon differs from the displayed frame, so a differential FAST
+  // update avoids the flashing clean pass on an inverted night-mode page.
+  if (gpio.deviceIsX3()) {
+    renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
+  } else {
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  }
 }
 
 void SleepActivity::renderBlankSleepScreen() const {
   renderer.clearScreen();
   renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+  monochromeFrame = true;
 }
 
-void SleepActivity::renderOverlaySleepScreen() const {
+void SleepActivity::renderOverlaySleepScreen(Bitmap* cover) const {
   // Overlay pictures always use portrait orientation regardless of the reader's orientation preference.
   const auto savedOrientation = renderer.getOrientation();
   renderer.setOrientation(GfxRenderer::Portrait);
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
-  const auto& path = APP_STATE.openEpubPath;
+  const bool shouldUseReaderPageBackground = !cover && canSnapshotOverlayBackground;
+  const std::string path = shouldUseReaderPageBackground
+                               ? (currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath)
+                               : std::string{};
 
   auto renderSavedReaderPage = [&]() -> bool {
     if (path.empty()) {
@@ -690,35 +1117,40 @@ void SleepActivity::renderOverlaySleepScreen() const {
   const bool backgroundSupportsGrayscale =
       FsHelpers::checkFileExtension(path, ".txt") || FsHelpers::checkFileExtension(path, ".epub");
   bool backgroundWasRebuilt = false;
+  bool backgroundAvailable = false;
 
-  // Step 1: Ensure the frame buffer contains only the reader page.
-  // When sleeping from the reader, restore the page snapshot taken before the
-  // popup was drawn. Otherwise, rebuild from the saved position.
-  if (overlayPageBufferTrusted) {
-    renderer.restoreBwBuffer();
-  } else if (!path.empty()) {
+  const BitmapPlacement coverPlacement = cover ? prepareSleepBitmap(*cover) : BitmapPlacement{};
+  const auto redrawCover = [&]() { return !cover || drawSleepBitmap(*cover, coverPlacement); };
+
+  // The popup restored its rectangle in the draw buffer. If that failed, rebuild the saved page.
+  if (cover) {
+    backgroundAvailable = redrawCover();
+  } else if (overlayBackgroundAvailable) {
+    backgroundAvailable = true;
+  } else if (shouldUseReaderPageBackground && !path.empty()) {
     backgroundWasRebuilt = renderSavedReaderPage();
+    backgroundAvailable = backgroundWasRebuilt;
 
     if (!backgroundWasRebuilt) {
-      if (overlayPageBufferStored) {
-        LOG_DBG("SLP", "Page re-render failed, using captured screen as overlay fallback");
-        renderer.restoreBwBuffer();
-      } else {
-        LOG_DBG("SLP", "Page re-render failed, using white background");
-        renderer.clearScreen();
-      }
+      LOG_DBG("SLP", "Page re-render failed, using white background");
+      renderer.clearScreen();
     }
   } else {
+    LOG_DBG("SLP", "No current screen snapshot available for overlay sleep screen");
     renderer.clearScreen();
   }
 
   // Remove the live battery strip from the preserved/reconstructed reader page so the
   // overlay sleep screen still shows chapter/progress details without the battery glance target.
-  hideOverlayBatteryStrip(renderer);
+  if (shouldUseReaderPageBackground && backgroundAvailable) {
+    hideOverlayBatteryStrip(renderer);
+  }
 
   // Step 2: Load the overlay image using the same selection logic as renderCustomSleepScreen.
   // BMP: white pixels are skipped (transparent via drawBitmap), black pixels composited on top.
   // PNG: pixels with alpha < 128 are skipped; opaque pixels are drawn with their grayscale value.
+  bool pngOverlayGrayscaleDisplayed = false;
+  bool pngOverlayFallbackMustUseDefault = false;
   auto tryDrawOverlay = [&](const std::string& filename) -> OverlayDrawResult {
     FsFile file;
     if (!Storage.openFileForRead("SLP", filename, file)) {
@@ -729,7 +1161,9 @@ void SleepActivity::renderOverlaySleepScreen() const {
       LOG_DBG("SLP", "BMP overlay not found: %s", filename.c_str());
       return OverlayDrawResult::NotFound;
     }
-    Bitmap bitmap(file, true);
+    // Keep dithering off here: error diffusion can make nominally white
+    // transparent pixels visible over the preserved reader page.
+    Bitmap bitmap(file);
     const BmpReaderError parseResult = bitmap.parseHeaders();
     if (parseResult != BmpReaderError::Ok) {
       LOG_ERR("SLP", "BMP overlay header parse failed for %s: %s", filename.c_str(),
@@ -757,7 +1191,42 @@ void SleepActivity::renderOverlaySleepScreen() const {
 
     // Draw without clearScreen so the reader page remains in the frame buffer beneath
     LOG_INF("SLP", "Drawing BMP overlay: %s", filename.c_str());
-    renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY);
+    if (!redrawCover() || !renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY)) {
+      file.close();
+      return OverlayDrawResult::Failed;
+    }
+    if (cover && cover->hasGreyscale() && SETTINGS.sleepScreenCoverFilter == CrossPointSettings::NO_FILTER &&
+        renderer.supportsAbsoluteGrayscale() &&
+        (renderer.supportsDirectGrayscale() ? renderer.displayDirectGrayscaleBase()
+                                            : renderer.displayAbsoluteGrayscaleBase())) {
+      bool success = true;
+      for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+        renderer.setRenderMode(mode);
+        if (!redrawCover() || bitmap.rewindToData() != BmpReaderError::Ok) {
+          success = false;
+          break;
+        }
+        // Keep the absolute session active while applying the same black mask
+        // to both planes; white overlay pixels leave the cover untouched.
+        if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, true)) {
+          success = false;
+          break;
+        }
+        if (mode == GfxRenderer::GRAYSCALE_LSB)
+          renderer.copyGrayscaleLsbBuffers();
+        else
+          renderer.copyGrayscaleMsbBuffers();
+      }
+      if (!success) {
+        renderer.setRenderMode(GfxRenderer::BW);
+        pngOverlayFallbackMustUseDefault = true;
+        file.close();
+        return OverlayDrawResult::Failed;
+      }
+      renderer.displayGrayBuffer(TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+      renderer.setRenderMode(GfxRenderer::BW);
+      pngOverlayGrayscaleDisplayed = true;
+    }
     file.close();
     return OverlayDrawResult::Drawn;
   };
@@ -768,13 +1237,24 @@ void SleepActivity::renderOverlaySleepScreen() const {
       return OverlayDrawResult::NotFound;
     }
 
+    // The reader activity has already released its document/layout state, and
+    // Page Overlay has captured the page framebuffer. Its active SD-font glyph
+    // cache is therefore regenerable and not needed for the final sleep frame.
+    // Free it before PNGdec requests its contiguous decode buffer.
+    const uint32_t freeBeforeRelease = ESP.getFreeHeap();
+    const uint32_t maxAllocBeforeRelease = ESP.getMaxAllocHeap();
+    if (renderer.releaseSdCardFontForLowMemory(SETTINGS.getReaderFontId())) {
+      LOG_DBG("SLP", "Released reader font cache for PNG overlay: free=%u->%u maxAlloc=%u->%u", freeBeforeRelease,
+              ESP.getFreeHeap(), maxAllocBeforeRelease, ESP.getMaxAllocHeap());
+    }
+
     constexpr size_t MIN_FREE_HEAP = 60 * 1024;  // PNG decoder ~42 KB + overhead
     if (ESP.getFreeHeap() < MIN_FREE_HEAP) {
       LOG_ERR("SLP", "Not enough heap for PNG overlay decoder: %u free, need %u for %s", ESP.getFreeHeap(),
               static_cast<unsigned>(MIN_FREE_HEAP), filename.c_str());
       return OverlayDrawResult::Failed;
     }
-    PNG* png = new (std::nothrow) PNG();
+    auto png = std::unique_ptr<PNG>(new (std::nothrow) PNG());
     if (!png) {
       LOG_ERR("SLP", "Failed to allocate PNG overlay decoder for %s", filename.c_str());
       return OverlayDrawResult::Failed;
@@ -782,7 +1262,6 @@ void SleepActivity::renderOverlaySleepScreen() const {
 
     int rc = png->open(filename.c_str(), pngSleepOpen, pngSleepClose, pngSleepRead, pngSleepSeek, pngOverlayDraw);
     if (rc != PNG_SUCCESS) {
-      delete png;
       LOG_ERR("SLP", "PNG overlay open failed for %s: %d", filename.c_str(), rc);
       return OverlayDrawResult::Failed;
     }
@@ -809,16 +1288,78 @@ void SleepActivity::renderOverlaySleepScreen() const {
     ctx.yScale = yScale;
     ctx.lastDstY = -1;
     ctx.transparentColor = -2;  // will be resolved on first draw callback (after tRNS is parsed)
-    ctx.pngObj = png;
+    ctx.pngObj = png.get();
 
+    if (!redrawCover()) {
+      png->close();
+      return OverlayDrawResult::Failed;
+    }
     LOG_INF("SLP", "Drawing PNG overlay: %s", filename.c_str());
     rc = png->decode(&ctx, 0);
     png->close();
-    delete png;
     if (rc != PNG_SUCCESS) {
       LOG_ERR("SLP", "PNG overlay decode failed for %s: %d", filename.c_str(), rc);
       return OverlayDrawResult::Failed;
     }
+
+    const bool absolute = renderer.supportsAbsoluteGrayscale();
+    if (!absolute) return OverlayDrawResult::Drawn;
+    if (!(renderer.supportsDirectGrayscale() ? renderer.displayDirectGrayscaleBase()
+                                             : renderer.displayAbsoluteGrayscaleBase())) {
+      return OverlayDrawResult::Drawn;
+    }
+
+    // Absolute gray planes preserve the reader page underneath transparent PNG
+    // pixels while rewriting each opaque pixel at its exact four-level tone.
+    bool lsbCopied = false;
+    const auto grayscaleFallback = [&]() {
+      renderer.setRenderMode(GfxRenderer::BW);
+      // Cover redraws replace the original BW frame before decoding the first
+      // gray plane. Rebuild the plain cover even if that first decode failed.
+      const bool mustRebuild = cover || lsbCopied;
+      if (mustRebuild) {
+        renderer.clearScreen();
+        pngOverlayFallbackMustUseDefault = true;
+      }
+      return mustRebuild ? OverlayDrawResult::Failed : OverlayDrawResult::Drawn;
+    };
+    for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+      png.reset();
+      png = std::unique_ptr<PNG>(new (std::nothrow) PNG());
+      if (!png) {
+        LOG_ERR("SLP", "Failed to allocate PNG grayscale decoder for %s", filename.c_str());
+        return grayscaleFallback();
+      }
+      rc = png->open(filename.c_str(), pngSleepOpen, pngSleepClose, pngSleepRead, pngSleepSeek, pngOverlayDraw);
+      if (rc != PNG_SUCCESS) {
+        LOG_ERR("SLP", "PNG grayscale open failed for %s: %d", filename.c_str(), rc);
+        return grayscaleFallback();
+      }
+
+      ctx.pngObj = png.get();
+      ctx.lastDstY = -1;
+      ctx.transparentColor = -2;
+      renderer.setRenderMode(mode);
+      if (!redrawCover()) {
+        png->close();
+        return grayscaleFallback();
+      }
+      rc = png->decode(&ctx, 0);
+      png->close();
+      if (rc != PNG_SUCCESS) {
+        LOG_ERR("SLP", "PNG grayscale decode failed for %s: %d", filename.c_str(), rc);
+        return grayscaleFallback();
+      }
+      if (mode == GfxRenderer::GRAYSCALE_LSB) {
+        renderer.copyGrayscaleLsbBuffers();
+        lsbCopied = true;
+      } else {
+        renderer.copyGrayscaleMsbBuffers();
+      }
+    }
+    renderer.displayGrayBuffer(TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
+    renderer.setRenderMode(GfxRenderer::BW);
+    pngOverlayGrayscaleDisplayed = true;
     return OverlayDrawResult::Drawn;
   };
 
@@ -830,38 +1371,68 @@ void SleepActivity::renderOverlaySleepScreen() const {
     const OverlayDrawResult result = image.isPng ? tryDrawPngOverlay(image.path) : tryDrawOverlay(image.path);
     overlayDrawn = result == OverlayDrawResult::Drawn;
     overlayCandidateFailed = overlayCandidateFailed || result == OverlayDrawResult::Failed;
+    ImageFolderIndex::recordSleepAttempt(image.rotation, overlayDrawn);
   };
 
   if (selectPinnedSleepImage(SleepImageMode::Overlay, selection)) {
     trySelectedOverlay(selection);
   }
-  if (!overlayDrawn && selectRandomSleepImage(SleepImageMode::Overlay, selection)) {
+  if (!overlayDrawn && !pngOverlayFallbackMustUseDefault &&
+      selectRandomSleepImage(SleepImageMode::Overlay, selection)) {
     trySelectedOverlay(selection);
   }
 
-  if (!overlayDrawn) {
+  // Page Overlay can mix PNGs and BMPs. PNG decoding needs a sizeable
+  // temporary buffer while the reader page is still resident, so an otherwise
+  // valid PNG can fail on C3 devices. Try another folder image before using
+  // the root/default fallback: use BMP-only after a PNG failure, or validate
+  // BMP headers after a failed BMP selection.
+  if (!overlayDrawn && !pngOverlayFallbackMustUseDefault && overlayCandidateFailed && !selection.path.empty() &&
+      selectRandomSleepImage(SleepImageMode::Overlay, selection,
+                             /*validateBmpHeaders=*/!selection.isPng,
+                             /*bmpOnly=*/selection.isPng)) {
+    trySelectedOverlay(selection);
+  }
+
+  if (!overlayDrawn && !pngOverlayFallbackMustUseDefault) {
     const OverlayDrawResult result = tryDrawOverlay("/sleep.bmp");
     overlayDrawn = result == OverlayDrawResult::Drawn;
     overlayCandidateFailed = overlayCandidateFailed || result == OverlayDrawResult::Failed;
   }
-  if (!overlayDrawn) {
+  if (!overlayDrawn && !pngOverlayFallbackMustUseDefault) {
     const OverlayDrawResult result = tryDrawPngOverlay("/sleep.png");
     overlayDrawn = result == OverlayDrawResult::Drawn;
     overlayCandidateFailed = overlayCandidateFailed || result == OverlayDrawResult::Failed;
   }
 
   if (!overlayDrawn) {
+    if (cover) {
+      renderer.setRenderMode(GfxRenderer::BW);
+      const bool success = renderBitmapSleepScreen(*cover);
+      renderer.setOrientation(savedOrientation);
+      if (!success) renderDefaultSleepScreen();
+      return;
+    }
     if (overlayCandidateFailed) {
       LOG_ERR("SLP", "Overlay image was found but could not be drawn; falling back to default sleep screen");
       renderer.setOrientation(savedOrientation);
       return renderDefaultSleepScreen();
     }
-    LOG_DBG("SLP", "No overlay image found, displaying page without overlay");
+    if (!backgroundAvailable) {
+      LOG_DBG("SLP", "No overlay image or current screen snapshot available, falling back to default sleep screen");
+      renderer.setOrientation(savedOrientation);
+      return renderDefaultSleepScreen();
+    }
+    LOG_DBG("SLP", "No overlay image found, displaying background without overlay");
   }
 
   renderer.setOrientation(savedOrientation);
-  const bool shouldRunGrayscalePass =
-      backgroundSupportsGrayscale && (backgroundWasRebuilt || (overlayPageBufferTrusted && !path.empty()));
+  if (pngOverlayGrayscaleDisplayed) return;
+  // The grayscale re-render has no mask for the overlay image. If an overlay was
+  // drawn, keep the composited BW frame intact instead of painting page glyphs
+  // over the sleep image.
+  const bool shouldRunGrayscalePass = shouldUseReaderPageBackground && backgroundSupportsGrayscale && !overlayDrawn &&
+                                      (backgroundWasRebuilt || (overlayBackgroundAvailable && !path.empty()));
   renderer.displayBuffer(HalDisplay::HALF_REFRESH, !shouldRunGrayscalePass && TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
 
   if (!shouldRunGrayscalePass) {

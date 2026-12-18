@@ -1,10 +1,16 @@
 #pragma once
 
+#include <Arena.h>
+#include <ArenaVector.h>
+#include <BufferedFile.h>
 #include <HalStorage.h>
 
 #include <algorithm>
-#include <deque>
+#include <memory>
+#include <optional>
 #include <string>
+
+#include "TocSpineMemo.h"
 
 class BookMetadataCache {
  public:
@@ -12,6 +18,9 @@ class BookMetadataCache {
     std::string title;
     std::string author;
     std::string language;
+    // Used by the Library metadata-only scan; the reader cache format remains unchanged.
+    std::string series;
+    std::string subject;
     std::string coverItemHref;
     std::string textReferenceHref;
   };
@@ -49,11 +58,22 @@ class BookMetadataCache {
   uint16_t tocCount;
   bool loaded;
   bool buildMode;
+  bool cacheCumulativeSizes;
 
-  FsFile bookFile;
+  // Optional reader-session cache. Lightweight metadata-only callers leave this
+  // disabled so Recent Books does not pay steady-state RAM for a few lookups.
+  std::unique_ptr<uint32_t[]> cumulativeSizes;
+  uint16_t cumulativeSizeCount = 0;
+
+  HalFile bookFile;
   // Temp file handles during build
-  FsFile spineFile;
-  FsFile tocFile;
+  HalFile spineFile;
+  HalFile tocFile;
+  // Buffers the per-entry tmp-file writes during the OPF/TOC passes: those
+  // writes interleave with zip-inflate SD reads, and unbuffered they thrash
+  // SdFat's shared sector cache (one 512B transaction per 4-byte pod). One
+  // wrapper serves whichever pass is active (spine, then toc).
+  std::optional<serialization::BufferedFileWriter> passOut;
 
   // Index for fast href→spineIndex lookup (used only for large EPUBs)
   struct SpineHrefIndexEntry {
@@ -61,8 +81,12 @@ class BookMetadataCache {
     uint16_t hrefLen;   // length for collision reduction
     int16_t spineIndex;
   };
-  std::deque<SpineHrefIndexEntry> spineHrefIndex;
+  Arena spineHrefIndexArena;
+  ArenaVector<SpineHrefIndexEntry> spineHrefIndex;
+  TocSpineMemo tocSpineMemo;
   bool useSpineHrefIndex = false;
+  bool lowMemoryFailure = false;
+  bool buildIoFailure = false;
 
   static constexpr uint16_t LARGE_SPINE_THRESHOLD = 300;
 
@@ -76,16 +100,22 @@ class BookMetadataCache {
     return hash;
   }
 
-  uint32_t writeSpineEntry(FsFile& file, const SpineEntry& entry) const;
-  uint32_t writeTocEntry(FsFile& file, const TocEntry& entry) const;
-  SpineEntry readSpineEntry(FsFile& file) const;
-  TocEntry readTocEntry(FsFile& file) const;
+  bool readEntryBounds(bool spineEntry, int index, size_t& start, size_t& end, bool& ioFailure);
+  void invalidateReadCache(bool discardCache);
+  void cacheSpineCumulativeSizes();
 
  public:
   BookMetadata coreMetadata;
 
-  explicit BookMetadataCache(std::string cachePath)
-      : cachePath(std::move(cachePath)), lutOffset(0), spineCount(0), tocCount(0), loaded(false), buildMode(false) {}
+  explicit BookMetadataCache(std::string cachePath, const bool cacheCumulativeSizes = false)
+      : cachePath(std::move(cachePath)),
+        lutOffset(0),
+        spineCount(0),
+        tocCount(0),
+        loaded(false),
+        buildMode(false),
+        cacheCumulativeSizes(cacheCumulativeSizes),
+        spineHrefIndex(spineHrefIndexArena) {}
   ~BookMetadataCache() = default;
 
   // Building phase (stream to disk immediately)
@@ -102,15 +132,13 @@ class BookMetadataCache {
   // Post-processing to update mappings and sizes
   bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata);
 
-  // Mark as loaded with only cover metadata — for fast cover-thumb generation
-  // without a full cache build. Spine/TOC counts remain zero.
-  void setLoadedWithCoverHref(const std::string& coverHref) {
-    coreMetadata.coverItemHref = coverHref;
-    loaded = true;
-  }
+  // Cheap check (no parsing) for whether a metadata cache exists at cachePath.
+  // Lets callers predict a fast cached open without doing the full load().
+  static bool exists(const std::string& cachePath);
 
   // Reading phase (read mode)
   bool load();
+  bool failedForLowMemory() const { return lowMemoryFailure; }
   SpineEntry getSpineEntry(int index);
   size_t getSpineCumulativeSize(int index);
   TocEntry getTocEntry(int index);

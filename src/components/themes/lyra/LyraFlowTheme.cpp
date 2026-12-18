@@ -16,16 +16,6 @@
 #include "activities/reader/BookReadingStats.h"
 #include "activities/reader/GlobalReadingStats.h"
 #include "components/UITheme.h"
-#include "components/icons/book.h"
-#include "components/icons/chart.h"
-#include "components/icons/cover.h"
-#include "components/icons/folder.h"
-#include "components/icons/hotspot.h"
-#include "components/icons/library.h"
-#include "components/icons/recent.h"
-#include "components/icons/settings2.h"
-#include "components/icons/transfer.h"
-#include "components/icons/wifi.h"
 #include "fontIds.h"
 
 namespace {
@@ -70,39 +60,6 @@ constexpr CarouselLayout LAYOUT_5 = {
 };
 constexpr int bookCornerRadius = 6;
 
-// Menu visuals — kept in sync with LyraTheme's anonymous-namespace constants
-// so the Flow override looks identical to the parent's button menu.
-constexpr int menuTileCornerRadius = 6;
-constexpr int menuTilePadding = 8;
-constexpr int menuIconSize = 32;
-
-// Same lookup as LyraTheme's iconForName(icon, 32). Duplicated here because
-// that helper is file-local to LyraTheme.cpp.
-const uint8_t* lyraFlowMenuIcon(UIIcon icon) {
-  switch (icon) {
-    case UIIcon::Folder:
-      return FolderIcon;
-    case UIIcon::Book:
-      return BookIcon;
-    case UIIcon::Chart:
-      return ChartIcon;
-    case UIIcon::Recent:
-      return RecentIcon;
-    case UIIcon::Settings:
-      return Settings2Icon;
-    case UIIcon::Transfer:
-      return TransferIcon;
-    case UIIcon::Library:
-      return LibraryIcon;
-    case UIIcon::Wifi:
-      return WifiIcon;
-    case UIIcon::Hotspot:
-      return HotspotIcon;
-    default:
-      return nullptr;
-  }
-}
-
 // Erase pixels outside a rounded-corner mask so a rectangular bitmap blit
 // looks like a rounded book cover. Same trick as the reference FlowTheme.
 void cutRoundedCorners(const GfxRenderer& renderer, int x, int y, int w, int h, int r) {
@@ -125,32 +82,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
                                         int selectorIndex, bool& coverRendered, bool& coverBufferStored,
                                         bool& bufferRestored, const std::function<bool()>& storeCoverBuffer,
                                         const BookReadingStats* stats, float progressPercent,
-                                        const std::vector<std::vector<uint8_t>>* thumbDataBuffers,
-                                        const std::vector<DecodedThumb>* decodedThumbs) const {
-  // Returns a Bitmap reading from the RAM thumb cache when present, else
-  // falls back to a fresh SD open via `fallbackOpen`. The carousel render
-  // path uses this to dodge a per-render `Storage.openFileForRead` × 5 plus
-  // the sequential row reads — RAM caches make the scroll noticeably snappier.
-  // The lambda is created once per drawRecentBookCover invocation and used
-  // for all 5 cover slots below.
-  auto thumbBufferFor = [thumbDataBuffers](int idx) -> const std::vector<uint8_t>* {
-    if (thumbDataBuffers == nullptr) return nullptr;
-    if (idx < 0 || idx >= static_cast<int>(thumbDataBuffers->size())) return nullptr;
-    const auto& buf = (*thumbDataBuffers)[idx];
-    if (buf.empty()) return nullptr;
-    return &buf;
-  };
-  // Same accessor pattern for the pre-decoded 1-bit grids. When available, the
-  // render path uses drawBitmap1BitFromGrid / drawPerspectiveFromGrid and
-  // skips parseHeaders + readNextRow + 2-bit quantization entirely. Falls
-  // through to the byte-cache / file path when the grid is unavailable.
-  auto decodedGridFor = [decodedThumbs](int idx) -> const DecodedThumb* {
-    if (decodedThumbs == nullptr) return nullptr;
-    if (idx < 0 || idx >= static_cast<int>(decodedThumbs->size())) return nullptr;
-    const auto& grid = (*decodedThumbs)[idx];
-    if (!grid.valid()) return nullptr;
-    return &grid;
-  };
+  const GlobalReadingStats*, const char*) const {
   if (recentBooks.empty()) {
     drawEmptyRecents(renderer, rect);
     return;
@@ -172,21 +104,6 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   const int sideXLeftFar = layout.sideXFar;
   const int sideXRightEdgeFar = layout.sideXFar;
   const int kCoverTopOffset = layout.coverTopOffset;
-  // The cache key is per (book_idx, side variant). A layout switch changes
-  // the cached buffer dimensions, so the invalidation has to fire on layout
-  // change too — not just on recentBooks reorder. We tag the fingerprint
-  // with the layout's center width as a poor-man's layout marker.
-  const std::string sideCacheFingerprint =
-      recentBooks.front().path + (layout.fiveCover ? "|5" : "|3");
-  if (cachedSideListSize_ != recentBooks.size() || cachedSideListFingerprint_ != sideCacheFingerprint) {
-    cachedSideL_.clear();
-    cachedSideR_.clear();
-    cachedSideL_.resize(recentBooks.size());
-    cachedSideR_.resize(recentBooks.size());
-    cachedSideListSize_ = recentBooks.size();
-    cachedSideListFingerprint_ = sideCacheFingerprint;
-  }
-
   const int pageWidth = renderer.getScreenWidth();
   const int centerX = pageWidth / 2;
   const int titleLh = renderer.getLineHeight(UI_12_FONT_ID);
@@ -241,52 +158,6 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
     const int drawY = centerY + (centerCoverHeight / 2) - (hMax / 2);
 
     bool drawn = false;
-    // Side-cover render tiers, ordered fastest → slowest:
-    //  1. Cache hit: blit a pre-rendered perspective bitmap from RAM.
-    //  2. Cache miss + decoded grid: render perspective into the cache, then
-    //     blit. Cache stays warm for the next scroll.
-    //  3. Decoded grid only (cache alloc failed): render perspective directly
-    //     to the framebuffer, no caching.
-    //  4. RAM byte cache: parse BMP, perspective-blit (slow path, no grid).
-    //  5. SD file: open, parse, perspective-blit (slowest, only used when
-    //     the home-enter caching failed entirely).
-    const int sideRowBytes = (sideCoverWidth + 7) / 8;
-    const size_t requiredCacheSize = static_cast<size_t>(sideRowBytes) * static_cast<size_t>(hMax);
-    auto& cacheSlot = isLeft ? cachedSideL_[idx] : cachedSideR_[idx];
-
-    if (cacheSlot.size() == requiredCacheSize) {
-      // Cache hit. Skip the perspective compute entirely.
-      renderer.fillRect(drawX, drawY, sideCoverWidth, hMax, false);
-      renderer.drawPackedBitmap(cacheSlot.data(), sideCoverWidth, hMax, drawX, drawY);
-      drawn = true;
-    } else if (const DecodedThumb* grid = decodedGridFor(idx)) {
-      // Cache miss with grid available. Try to populate the cache.
-      constexpr size_t kCacheAllocHeadroom = 4 * 1024;
-      if (ESP.getMaxAllocHeap() >= requiredCacheSize + kCacheAllocHeadroom) {
-        cacheSlot.assign(requiredCacheSize, 0);
-        renderer.renderPerspectiveToBuffer(*grid, sideCoverWidth, hL, hR, cacheSlot.data(), cacheSlot.size());
-        renderer.fillRect(drawX, drawY, sideCoverWidth, hMax, false);
-        renderer.drawPackedBitmap(cacheSlot.data(), sideCoverWidth, hMax, drawX, drawY);
-        drawn = true;
-      } else {
-        // Heap too tight to cache. Render directly without caching.
-        renderer.fillRect(drawX, drawY, sideCoverWidth, hMax, false);
-        renderer.drawPerspectiveFromGrid(*grid, drawX, drawY, sideCoverWidth, hL, hR);
-        drawn = true;
-      }
-    }
-    if (!drawn) {
-      if (const std::vector<uint8_t>* memBuf = thumbBufferFor(idx)) {
-        Bitmap bitmap(memBuf->data(), memBuf->size());
-        if (bitmap.parseHeaders() == BmpReaderError::Ok) {
-          renderer.fillRect(drawX, drawY, sideCoverWidth, hMax, false);
-          renderer.drawPerspectiveBitmap(bitmap, drawX, drawY, sideCoverWidth, hL, hR);
-          drawn = true;
-        }
-      }
-    }
-    // Slow path: open the BMP from SD. Used until the RAM cache is populated
-    // and as a fallback if a specific thumb didn't fit the cache size cap.
     if (!drawn) {
       const std::string coverPath = UITheme::getCoverThumbPath(recentBooks[idx].coverBmpPath, centerCoverHeight);
       if (!coverPath.empty()) {
@@ -378,24 +249,14 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   //     for narrower covers, e.g. 1720×2600 which is taller than 220:320). ---
   int actualCoverWidth = centerCoverWidth;
   int actualCoverHeight = centerCoverHeight;
-  // Center cover: pre-decoded grid → RAM byte cache → SD file. Each tier
-  // shaves a chunk of per-render cost; only the lowest tier (SD file) does
-  // real I/O.
-  const DecodedThumb* centerGrid = decodedGridFor(curIdx);
   int centerSrcW = 0;
   int centerSrcH = 0;
   FsFile cf;
   bool centerOpenedFile = false;
   std::unique_ptr<Bitmap> centerBitmap;
   bool centerParsed = false;
-  if (centerGrid != nullptr) {
-    centerSrcW = centerGrid->width;
-    centerSrcH = centerGrid->height;
-    centerParsed = true;
-  } else {
-    if (const std::vector<uint8_t>* memBuf = thumbBufferFor(curIdx)) {
-      centerBitmap = std::unique_ptr<Bitmap>(new Bitmap(memBuf->data(), memBuf->size()));
-    } else {
+  {
+    {
       const std::string cp = UITheme::getCoverThumbPath(recentBooks[curIdx].coverBmpPath, centerCoverHeight);
       if (!cp.empty() && Storage.openFileForRead("HOME", cp, cf)) {
         centerOpenedFile = true;
@@ -425,17 +286,13 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   renderer.fillRect(cX, actualY, actualCoverWidth, actualCoverHeight, false);
 
   if (centerParsed) {
-    if (centerGrid != nullptr) {
-      renderer.drawBitmap1BitFromGrid(*centerGrid, cX, actualY, actualCoverWidth, actualCoverHeight);
-    } else {
       renderer.drawBitmap(*centerBitmap, cX, actualY, actualCoverWidth, actualCoverHeight);
-    }
     cutRoundedCorners(renderer, cX, actualY, actualCoverWidth, actualCoverHeight, bookCornerRadius);
   } else {
     // Placeholder: black lower-2/3 with the cover icon, matches reference fallback.
     renderer.fillRoundedRect(cX, actualY + actualCoverHeight / 3, actualCoverWidth, 2 * actualCoverHeight / 3,
                              bookCornerRadius, false, false, true, true, Color::Black);
-    renderer.drawIcon(CoverIcon, cX + actualCoverWidth / 2 - 16, actualY + actualCoverHeight / 2 - 16, 32, 32);
+    // renderer.drawIcon(CoverIcon, cX + actualCoverWidth / 2 - 16, actualY + actualCoverHeight / 2 - 16, 32, 32);
   }
   renderer.drawRoundedRect(cX, actualY, actualCoverWidth, actualCoverHeight, 2, bookCornerRadius, true);
 
@@ -650,108 +507,5 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
     // outermost edge is 2 px beyond the selection outline's outermost edge).
     renderer.drawRoundedRect(cachedCenterCoverX - 4, cachedCenterCoverY - 4, cachedActualCoverWidth + 8,
                              cachedActualCoverHeight + 8, 2, bookCornerRadius + 4, false);
-  }
-}
-
-void LyraFlowTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
-                                   const std::function<std::string(int index)>& buttonLabel,
-                                   const std::function<UIIcon(int index)>& rowIcon) const {
-  const auto& menuMetrics = UITheme::getInstance().getMetrics();
-  const int rowStep = menuMetrics.menuRowHeight + menuMetrics.menuSpacing;
-  // Reserve a thin strip at the bottom for page-indicator dots. Reserving
-  // unconditionally keeps tile geometry stable whether dots are visible or not.
-  constexpr int dotSize = 10;
-  constexpr int dotSpacing = 8;
-  constexpr int dotStripHeight = 18;
-  const int usableHeight = std::max(0, rect.height - dotStripHeight);
-  const int pageItems = std::max(1, usableHeight / rowStep);
-  const int safeSelectedIndex = std::max(0, selectedIndex);
-
-  // Two-anchor pagination: page 1 = items [0..pageItems), page 2 =
-  // last `pageItems` items. The pages overlap; we resolve which one
-  // to render via a sticky bit so the cursor "pulls" the visible
-  // window with it asymmetrically — page 2 holds while the cursor
-  // scrolls up through the overlap, and only flips back to page 1
-  // when the cursor crosses page 2's top boundary.
-  const bool needsPaging = buttonCount > pageItems;
-  const int page2StartIndex = std::max(0, buttonCount - pageItems);
-  if (!needsPaging) {
-    stickyMenuPage2 = false;
-  } else if (safeSelectedIndex >= pageItems) {
-    // Cursor is in page 2's exclusive zone — we're definitely on page 2.
-    stickyMenuPage2 = true;
-  } else if (safeSelectedIndex < page2StartIndex) {
-    // Cursor crossed page 2's top boundary going up — back to page 1.
-    stickyMenuPage2 = false;
-  }
-  // Else: cursor in the overlap zone, keep whichever page we were on.
-  const bool onPage2 = needsPaging && stickyMenuPage2;
-  const int pageStartIndex = onPage2 ? page2StartIndex : 0;
-  const int totalPages = needsPaging ? 2 : 1;
-  const int currentPage = onPage2 ? 1 : 0;
-
-  for (int i = pageStartIndex; i < buttonCount && i < pageStartIndex + pageItems; ++i) {
-    const int displayIndex = i - pageStartIndex;
-    const int tileWidth = rect.width - menuMetrics.contentSidePadding * 2;
-    const Rect tileRect{rect.x + menuMetrics.contentSidePadding, rect.y + displayIndex * rowStep, tileWidth,
-                        menuMetrics.menuRowHeight};
-
-    const bool selected = (i == selectedIndex);
-    if (selected) {
-      renderer.fillRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, menuTileCornerRadius,
-                               Color::LightGray);
-    }
-
-    const std::string labelStr = buttonLabel(i);
-    const char* label = labelStr.c_str();
-    int textX = tileRect.x + 16;
-    const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
-    const int textY = tileRect.y + (menuMetrics.menuRowHeight - lineHeight) / 2;
-
-    if (rowIcon != nullptr) {
-      const UIIcon icon = rowIcon(i);
-      if (icon == UIIcon::BookmarkIcon) {
-        // Match the status-bar bookmark ribbon shape (LyraTheme parity).
-        const int ribbonWidth = 16;
-        const int ribbonHeight = 22;
-        const int notchSize = 6;
-        const int iconX = textX + (menuIconSize - ribbonWidth) / 2;
-        const int iconY = textY + 4;
-        const int centerX = iconX + ribbonWidth / 2;
-        const int polyX[5] = {iconX, iconX + ribbonWidth, iconX + ribbonWidth, centerX, iconX};
-        const int polyY[5] = {iconY, iconY, iconY + ribbonHeight, iconY + ribbonHeight - notchSize,
-                              iconY + ribbonHeight};
-        renderer.fillPolygon(polyX, polyY, 5, true);
-        textX += menuIconSize + menuTilePadding + 2;
-      } else {
-        const uint8_t* iconBitmap = lyraFlowMenuIcon(icon);
-        if (iconBitmap != nullptr) {
-          renderer.drawIcon(iconBitmap, textX, textY + 3, menuIconSize, menuIconSize);
-          textX += menuIconSize + menuTilePadding + 2;
-        }
-      }
-    }
-
-    renderer.drawText(UI_12_FONT_ID, textX, textY, label, true);
-  }
-
-  // Page-indicator dots — pattern lifted from RecentBooksGridActivity::render.
-  // Anchor at the same vertical offset above the button hints as Recent Books
-  // does (rect.y + rect.height == pageHeight - buttonHintsHeight for the home
-  // menu rect, so this formula resolves to the same Y as Recent Books's
-  // pageHeight - buttonHintsHeight - verticalSpacing - 4).
-  if (totalPages > 1) {
-    const int totalDotWidth = totalPages * dotSize + (totalPages - 1) * dotSpacing;
-    const int dotsStartX = rect.x + (rect.width - totalDotWidth) / 2;
-    const int dotY = rect.y + rect.height - menuMetrics.verticalSpacing - 4;
-    constexpr int dotRadius = dotSize / 2;  // 5 → fully-circular bullet on 10x10
-    for (int p = 0; p < totalPages; ++p) {
-      const int dx = dotsStartX + p * (dotSize + dotSpacing);
-      if (p == currentPage) {
-        renderer.fillRoundedRect(dx, dotY, dotSize, dotSize, dotRadius, Color::Black);
-      } else {
-        renderer.drawRoundedRect(dx, dotY, dotSize, dotSize, 1, dotRadius, true);
-      }
-    }
   }
 }

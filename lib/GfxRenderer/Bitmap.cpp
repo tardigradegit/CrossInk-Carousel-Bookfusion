@@ -1,7 +1,12 @@
 #include "Bitmap.h"
 
+#include <Logging.h>
+#include <Memory.h>
+
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 // ============================================================================
 // IMAGE PROCESSING OPTIONS
@@ -21,56 +26,25 @@ Bitmap::~Bitmap() {
   delete fsDitherer;
 }
 
-bool Bitmap::isOpen() const {
-  if (fileBacking != nullptr) return static_cast<bool>(*fileBacking);
-  return memBacking != nullptr && memSize > 0;
-}
-
-bool Bitmap::seekAbsolute(size_t pos) const {
-  if (fileBacking != nullptr) return fileBacking->seek(pos);
-  if (pos > memSize) return false;
-  memPos = pos;
-  return true;
-}
-
-bool Bitmap::seekRelative(int64_t offset) const {
-  if (fileBacking != nullptr) return fileBacking->seekCur(offset);
-  const int64_t newPos = static_cast<int64_t>(memPos) + offset;
-  if (newPos < 0 || newPos > static_cast<int64_t>(memSize)) return false;
-  memPos = static_cast<size_t>(newPos);
-  return true;
-}
-
-int Bitmap::readBlock(void* buf, size_t count) const {
-  if (fileBacking != nullptr) return fileBacking->read(buf, count);
-  if (memPos >= memSize) return 0;
-  const size_t avail = memSize - memPos;
-  const size_t toCopy = count < avail ? count : avail;
-  std::memcpy(buf, memBacking + memPos, toCopy);
-  memPos += toCopy;
-  return static_cast<int>(toCopy);
-}
-
-uint8_t Bitmap::readByte() const {
-  if (fileBacking != nullptr) {
-    const int c = fileBacking->read();
-    return static_cast<uint8_t>(c < 0 ? 0 : c);
-  }
-  if (memPos >= memSize) return 0;
-  return memBacking[memPos++];
-}
-
-uint16_t Bitmap::readLE16() const {
-  const uint8_t b0 = readByte();
-  const uint8_t b1 = readByte();
+uint16_t Bitmap::readLE16(HalFile& f) {
+  const int c0 = f.read();
+  const int c1 = f.read();
+  const auto b0 = static_cast<uint8_t>(c0 < 0 ? 0 : c0);
+  const auto b1 = static_cast<uint8_t>(c1 < 0 ? 0 : c1);
   return static_cast<uint16_t>(b0) | (static_cast<uint16_t>(b1) << 8);
 }
 
-uint32_t Bitmap::readLE32() const {
-  const uint8_t b0 = readByte();
-  const uint8_t b1 = readByte();
-  const uint8_t b2 = readByte();
-  const uint8_t b3 = readByte();
+uint32_t Bitmap::readLE32(HalFile& f) {
+  const int c0 = f.read();
+  const int c1 = f.read();
+  const int c2 = f.read();
+  const int c3 = f.read();
+
+  const auto b0 = static_cast<uint8_t>(c0 < 0 ? 0 : c0);
+  const auto b1 = static_cast<uint8_t>(c1 < 0 ? 0 : c1);
+  const auto b2 = static_cast<uint8_t>(c2 < 0 ? 0 : c2);
+  const auto b3 = static_cast<uint8_t>(c3 < 0 ? 0 : c3);
+
   return static_cast<uint32_t>(b0) | (static_cast<uint32_t>(b1) << 8) | (static_cast<uint32_t>(b2) << 16) |
          (static_cast<uint32_t>(b3) << 24);
 }
@@ -114,28 +88,28 @@ const char* Bitmap::errorToString(BmpReaderError err) {
 }
 
 BmpReaderError Bitmap::parseHeaders() {
-  if (!isOpen()) return BmpReaderError::FileInvalid;
-  if (!seekAbsolute(0)) return BmpReaderError::SeekStartFailed;
+  if (!file) return BmpReaderError::FileInvalid;
+  if (!file.seek(0)) return BmpReaderError::SeekStartFailed;
 
   // --- BMP FILE HEADER ---
-  const uint16_t bfType = readLE16();
+  const uint16_t bfType = readLE16(file);
   if (bfType != 0x4D42) return BmpReaderError::NotBMP;
 
-  seekRelative(8);
-  bfOffBits = readLE32();
+  file.seekCur(8);
+  bfOffBits = readLE32(file);
 
   // --- DIB HEADER ---
-  const uint32_t biSize = readLE32();
+  const uint32_t biSize = readLE32(file);
   if (biSize < 40) return BmpReaderError::DIBTooSmall;
 
-  width = static_cast<int32_t>(readLE32());
-  const auto rawHeight = static_cast<int32_t>(readLE32());
+  width = static_cast<int32_t>(readLE32(file));
+  const auto rawHeight = static_cast<int32_t>(readLE32(file));
   topDown = rawHeight < 0;
   height = topDown ? -rawHeight : rawHeight;
 
-  const uint16_t planes = readLE16();
-  bpp = readLE16();
-  const uint32_t comp = readLE32();
+  const uint16_t planes = readLE16(file);
+  bpp = readLE16(file);
+  const uint32_t comp = readLE32(file);
   const bool validBpp = bpp == 1 || bpp == 2 || bpp == 4 || bpp == 8 || bpp == 24 || bpp == 32;
 
   if (planes != 1) return BmpReaderError::BadPlanes;
@@ -143,14 +117,17 @@ BmpReaderError Bitmap::parseHeaders() {
   // Allow BI_RGB (0) for all, and BI_BITFIELDS (3) for 32bpp which is common for BGRA masks.
   if (!(comp == 0 || (bpp == 32 && comp == 3))) return BmpReaderError::UnsupportedCompression;
 
-  seekRelative(12);  // biSizeImage, biXPelsPerMeter, biYPelsPerMeter
-  colorsUsed = readLE32();
+  file.seekCur(12);  // biSizeImage, biXPelsPerMeter, biYPelsPerMeter
+  colorsUsed = readLE32(file);
   // BMP spec: colorsUsed==0 means default (2^bpp for paletted formats)
   if (colorsUsed == 0 && bpp <= 8) colorsUsed = 1u << bpp;
   if (colorsUsed > 256u) return BmpReaderError::PaletteTooLarge;
-  seekRelative(4);  // biClrImportant
+  file.seekCur(4);  // biClrImportant
 
   if (width <= 0 || height <= 0) return BmpReaderError::BadDimensions;
+
+  outputWidth = width;
+  outputHeight = height;
 
   // Safety limits to prevent memory issues on ESP32
   constexpr int MAX_IMAGE_WIDTH = 2048;
@@ -164,14 +141,27 @@ BmpReaderError Bitmap::parseHeaders() {
 
   for (int i = 0; i < 256; i++) paletteLum[i] = static_cast<uint8_t>(i);
   if (colorsUsed > 0) {
+    const uint64_t paletteEnd = 14ULL + biSize + 4ULL * colorsUsed;
+    if (paletteEnd > bfOffBits) {
+      LOG_ERR("BMP", "Palette overlaps pixel data");
+      return BmpReaderError::FileInvalid;
+    }
+    // The palette follows the full DIB header. V4/V5 headers (108/124 bytes, as
+    // written by GIMP and ImageMagick) are longer than the 40 bytes parsed above.
+    if (!file.seek(14 + biSize)) {
+      return BmpReaderError::SeekPixelDataFailed;
+    }
     for (uint32_t i = 0; i < colorsUsed; i++) {
       uint8_t rgb[4];
-      readBlock(rgb, 4);  // Read B, G, R, Reserved in one go
+      if (file.read(rgb, 4) != 4) {  // Read B, G, R, Reserved in one go
+        LOG_ERR("BMP", "Incomplete palette entry %u", static_cast<unsigned>(i));
+        return BmpReaderError::FileInvalid;
+      }
       paletteLum[i] = (77u * rgb[2] + 150u * rgb[1] + 29u * rgb[0]) >> 8;
     }
   }
 
-  if (!seekAbsolute(bfOffBits)) {
+  if (!file.seek(bfOffBits)) {
     return BmpReaderError::SeekPixelDataFailed;
   }
 
@@ -196,44 +186,174 @@ BmpReaderError Bitmap::parseHeaders() {
   //  - Native palette → direct mapping, no processing needed
   //  - High-color + dithering enabled → error-diffusion dithering (Atkinson or Floyd-Steinberg)
   //  - High-color + dithering disabled → simple quantization (no error diffusion)
-  const bool highColor = !nativePalette;
-  if (highColor && dithering) {
+  const bool convertSourceLevels = toneProfile == ImageToneProfile::PiccoCover && bpp > 1;
+  if (dithering && (!nativePalette || convertSourceLevels)) {
     if (USE_ATKINSON) {
-      atkinsonDitherer = new AtkinsonDitherer(width);
+      atkinsonDitherer = new (std::nothrow) AtkinsonDitherer(width, toneProfile);
+      if (!atkinsonDitherer || !atkinsonDitherer->isValid()) {
+        delete atkinsonDitherer;
+        atkinsonDitherer = nullptr;
+        return BmpReaderError::OomRowBuffer;
+      }
     } else {
-      fsDitherer = new FloydSteinbergDitherer(width);
+      fsDitherer = new (std::nothrow) FloydSteinbergDitherer(width, toneProfile);
+      if (!fsDitherer || !fsDitherer->isValid()) {
+        delete fsDitherer;
+        fsDitherer = nullptr;
+        LOG_ERR("BMP", "Failed to allocate Floyd-Steinberg ditherer");
+        return BmpReaderError::OomRowBuffer;
+      }
     }
   }
 
   return BmpReaderError::Ok;
 }
 
+bool Bitmap::setDitheredOutputSize(const int targetWidth, const int targetHeight) {
+  if (!dithering || !atkinsonDitherer || targetWidth <= 0 || targetHeight <= 0 || targetWidth > width ||
+      targetHeight > height || (targetWidth == width && targetHeight == height)) {
+    return false;
+  }
+
+  // The error buffers must use final-screen coordinates. Recreating this tiny
+  // helper costs about 3 KiB for an X3-wide custom sleep image, not a full BMP.
+  auto resizedDitherer = makeUniqueNoThrow<AtkinsonDitherer>(targetWidth, toneProfile);
+  // One reusable output row, not a framebuffer: 4 * targetWidth bytes (at most
+  // 8192 under the BMP width limit). Dynamic width and task stack limits rule
+  // out stack/static storage. Allocation failure preserves the existing path.
+  auto sums = makeUniqueNoThrow<uint32_t[]>(targetWidth);
+  if (!resizedDitherer || !resizedDitherer->isValid() || !sums) {
+    LOG_ERR("BMP", "Failed to allocate resampler for %d columns", targetWidth);
+    return false;
+  }
+
+  delete atkinsonDitherer;
+  atkinsonDitherer = resizedDitherer.release();
+  resampleSums = std::move(sums);
+  outputWidth = targetWidth;
+  outputHeight = targetHeight;
+  return true;
+}
+
+uint8_t Bitmap::pixelLuminance(const uint8_t* row, const int x) const {
+  switch (bpp) {
+    case 32: {
+      const uint8_t* p = row + x * 4;
+      return (77u * p[2] + 150u * p[1] + 29u * p[0]) >> 8;
+    }
+    case 24: {
+      const uint8_t* p = row + x * 3;
+      return (77u * p[2] + 150u * p[1] + 29u * p[0]) >> 8;
+    }
+    case 8:
+      return paletteLum[row[x]];
+    case 4: {
+      const uint8_t nibble = (x & 1) ? (row[x >> 1] & 0x0F) : (row[x >> 1] >> 4);
+      return paletteLum[nibble];
+    }
+    case 2:
+      return paletteLum[(row[x >> 2] >> (6 - ((x & 3) * 2))) & 0x03];
+    case 1: {
+      const uint8_t palIndex = (row[x >> 3] & (0x80 >> (x & 7))) ? 1 : 0;
+      return paletteLum[palIndex];
+    }
+    default:
+      return 0;
+  }
+}
+
+BmpReaderError Bitmap::readAveragedRow(uint8_t* rowBuffer) const {
+  std::fill_n(resampleSums.get(), outputWidth, 0U);
+  // Integer overlap weights preserve fractional source pixels without floating
+  // point. Each output footprint has area width * height in this coordinate grid.
+  const int top = outputRowsRead * height;
+  const int bottom = top + height;
+  const int firstRow = top / outputHeight;
+  const int endRow = (bottom + outputHeight - 1) / outputHeight;
+  if (sourceRowsRead != firstRow) {
+    // Fractional footprints can share a source row. Re-read it rather than
+    // retaining another row buffer or relying on the caller's scratch contents.
+    if (!file.seek(bfOffBits + static_cast<uint32_t>(firstRow) * rowBytes)) {
+      LOG_ERR("BMP", "Failed to seek resampling row %d", firstRow);
+      return BmpReaderError::SeekPixelDataFailed;
+    }
+    sourceRowsRead = firstRow;
+  }
+  for (int y = firstRow; y < endRow; ++y) {
+    if (file.read(rowBuffer, rowBytes) != rowBytes) {
+      LOG_ERR("BMP", "Incomplete resampling row %d", y);
+      return BmpReaderError::ShortReadRow;
+    }
+    ++sourceRowsRead;
+    const int yWeight = std::min(bottom, (y + 1) * outputHeight) - std::max(top, y * outputHeight);
+    for (int x = 0; x < outputWidth; ++x) {
+      const int left = x * width;
+      const int right = left + width;
+      const int firstColumn = left / outputWidth;
+      const int endColumn = (right + outputWidth - 1) / outputWidth;
+      uint32_t rowSum = 0;
+      for (int sx = firstColumn; sx < endColumn; ++sx) {
+        const int xWeight = std::min(right, (sx + 1) * outputWidth) - std::max(left, sx * outputWidth);
+        rowSum += static_cast<uint32_t>(pixelLuminance(rowBuffer, sx)) * xWeight;
+      }
+      // Max sum is 255 * 2048 * 3072, within uint32_t under parseHeaders limits.
+      resampleSums[x] += rowSum * yWeight;
+    }
+  }
+  return BmpReaderError::Ok;
+}
+
 // packed 2bpp output, 0 = black, 1 = dark gray, 2 = light gray, 3 = white
 BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
   // Note: rowBuffer should be pre-allocated by the caller to size 'rowBytes'
-  if (readBlock(rowBuffer, rowBytes) != rowBytes) return BmpReaderError::ShortReadRow;
+  if (outputRowsRead >= outputHeight) return BmpReaderError::ShortReadRow;
 
-  prevRowY += 1;
+  if (resampleSums) {
+    const auto result = readAveragedRow(rowBuffer);
+    if (result != BmpReaderError::Ok) return result;
+  } else {
+    if (file.read(rowBuffer, rowBytes) != rowBytes) return BmpReaderError::ShortReadRow;
+    ++sourceRowsRead;
+  }
+
+  if (bpp == 1 && outputWidth == width) {
+    // Home thumbnails and monochrome wallpapers already have a native
+    // palette. Expand four pixels together, preserving either palette order
+    // and transparent (undrawn) whites in the renderer. The table lives in
+    // flash; no extra row buffer or framebuffer is needed.
+    static constexpr uint8_t expanded[] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
+                                           0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
+    const uint8_t zero = static_cast<uint8_t>((adjustPixel(paletteLum[0]) >> 6) * 0x55);
+    const uint8_t difference = zero ^ static_cast<uint8_t>((adjustPixel(paletteLum[1]) >> 6) * 0x55);
+    const int outputBytes = (width + 3) / 4;
+    for (int i = 0; i < outputBytes; ++i) {
+      const uint8_t nibble = (rowBuffer[i / 2] >> ((i & 1) ? 0 : 4)) & 0x0F;
+      data[i] = zero ^ (expanded[nibble] & difference);
+    }
+    if (width & 3) data[outputBytes - 1] &= static_cast<uint8_t>(0xFF << (2 * (4 - (width & 3))));
+    ++outputRowsRead;
+    return BmpReaderError::Ok;
+  }
 
   uint8_t* outPtr = data;
   uint8_t currentOutByte = 0;
   int bitShift = 6;
-  int currentX = 0;
+  const int outputY = outputRowsRead;
 
   // Helper lambda to pack 2bpp color into the output stream
-  auto packPixel = [&](const uint8_t lum) {
+  auto packPixel = [&](const uint8_t lum, const int outputX) {
     uint8_t color;
     if (atkinsonDitherer) {
-      color = atkinsonDitherer->processPixel(adjustPixel(lum), currentX);
+      color = atkinsonDitherer->processPixel(adjustPixel(lum), outputX);
     } else if (fsDitherer) {
-      color = fsDitherer->processPixel(adjustPixel(lum), currentX);
+      color = fsDitherer->processPixel(adjustPixel(lum), outputX);
     } else {
       if (nativePalette) {
         // Palette matches native gray levels: direct mapping (still apply brightness/contrast/gamma)
         color = static_cast<uint8_t>(adjustPixel(lum) >> 6);
       } else {
         // Non-native palette with dithering disabled: simple quantization
-        color = quantize(adjustPixel(lum), currentX, prevRowY);
+        color = quantize(adjustPixel(lum), outputX, outputY);
       }
     }
     currentOutByte |= (color << bitShift);
@@ -244,62 +364,13 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
     } else {
       bitShift -= 2;
     }
-    currentX++;
   };
 
-  uint8_t lum;
-
-  switch (bpp) {
-    case 32: {
-      const uint8_t* p = rowBuffer;
-      for (int x = 0; x < width; x++) {
-        lum = (77u * p[2] + 150u * p[1] + 29u * p[0]) >> 8;
-        packPixel(lum);
-        p += 4;
-      }
-      break;
-    }
-    case 24: {
-      const uint8_t* p = rowBuffer;
-      for (int x = 0; x < width; x++) {
-        lum = (77u * p[2] + 150u * p[1] + 29u * p[0]) >> 8;
-        packPixel(lum);
-        p += 3;
-      }
-      break;
-    }
-    case 8: {
-      for (int x = 0; x < width; x++) {
-        packPixel(paletteLum[rowBuffer[x]]);
-      }
-      break;
-    }
-    case 4: {
-      for (int x = 0; x < width; x++) {
-        const uint8_t nibble = (x & 1) ? (rowBuffer[x >> 1] & 0x0F) : (rowBuffer[x >> 1] >> 4);
-        packPixel(paletteLum[nibble]);
-      }
-      break;
-    }
-    case 2: {
-      for (int x = 0; x < width; x++) {
-        lum = paletteLum[(rowBuffer[x >> 2] >> (6 - ((x & 3) * 2))) & 0x03];
-        packPixel(lum);
-      }
-      break;
-    }
-    case 1: {
-      for (int x = 0; x < width; x++) {
-        // Get palette index (0 or 1) from bit at position x
-        const uint8_t palIndex = (rowBuffer[x >> 3] & (0x80 >> (x & 7))) ? 1 : 0;
-        // Use palette lookup for proper black/white mapping
-        lum = paletteLum[palIndex];
-        packPixel(lum);
-      }
-      break;
-    }
-    default:
-      return BmpReaderError::UnsupportedBpp;
+  for (int outputX = 0; outputX < outputWidth; outputX++) {
+    const uint32_t area = static_cast<uint32_t>(width) * height;
+    const uint8_t lum = resampleSums ? static_cast<uint8_t>((resampleSums[outputX] + area / 2) / area)
+                                     : pixelLuminance(rowBuffer, outputX);
+    packPixel(lum, outputX);
   }
 
   if (atkinsonDitherer)
@@ -310,17 +381,30 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
   // Flush remaining bits if width is not a multiple of 4
   if (bitShift != 6) *outPtr = currentOutByte;
 
+  outputRowsRead++;
+
+  return BmpReaderError::Ok;
+}
+
+BmpReaderError Bitmap::readRowGray(const int y, uint8_t* gray, uint8_t* rowBuffer) const {
+  if (y < 0 || y >= height) return BmpReaderError::BadDimensions;
+  const uint32_t fileRow = topDown ? y : height - 1 - y;
+  if (!file.seek(bfOffBits + fileRow * rowBytes)) return BmpReaderError::SeekPixelDataFailed;
+  if (file.read(rowBuffer, rowBytes) != rowBytes) return BmpReaderError::ShortReadRow;
+  for (int x = 0; x < width; ++x) gray[x] = pixelLuminance(rowBuffer, x);
   return BmpReaderError::Ok;
 }
 
 BmpReaderError Bitmap::rewindToData() const {
-  if (!seekAbsolute(bfOffBits)) {
+  if (!file.seek(bfOffBits)) {
     return BmpReaderError::SeekPixelDataFailed;
   }
 
   // Reset dithering when rewinding
   if (fsDitherer) fsDitherer->reset();
   if (atkinsonDitherer) atkinsonDitherer->reset();
+  sourceRowsRead = 0;
+  outputRowsRead = 0;
 
   return BmpReaderError::Ok;
 }

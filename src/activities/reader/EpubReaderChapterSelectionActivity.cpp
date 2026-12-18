@@ -3,135 +3,209 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 
+#include <algorithm>
+
+#include "FilenameFontSystem.h"
 #include "MappedInputManager.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
-#include "fontIds.h"
+#include "components/UIThemeTokens.h"
+#include "components/UiAppHelpers.h"
+#include "util/InputReleaseGuard.h"
+
+namespace fui = freeink::ui;
+
+namespace {
+constexpr fui::ActionId ACTION_ROW = 1;
+}
+
+EpubReaderChapterSelectionActivity::EpubReaderChapterSelectionActivity(GfxRenderer& renderer,
+                                                                       MappedInputManager& mappedInput,
+                                                                       const std::shared_ptr<Epub>& epub,
+                                                                       const std::string& epubPath,
+                                                                       const int currentTocIndex)
+    : Activity("EpubReaderChapterSelection", renderer, mappedInput),
+      epub(epub),
+      epubPath(epubPath),
+      currentTocIndex(currentTocIndex),
+      uiTarget(makeUiTarget(renderer)),
+      app(uiTarget, uiTarget.deviceContext()) {}
 
 int EpubReaderChapterSelectionActivity::getTotalItems() const { return epub->getTocItemsCount(); }
 
-int EpubReaderChapterSelectionActivity::getPageItems() const {
-  // Layout constants used in renderScreen
-  constexpr int lineHeight = 30;
-
-  const int screenHeight = renderer.getScreenHeight();
-  const auto orientation = renderer.getOrientation();
-  // In inverted portrait, the button hints are drawn near the logical top.
-  // Reserve vertical space so list items do not collide with the hints.
-  const bool isPortraitInverted = orientation == GfxRenderer::Orientation::PortraitInverted;
-  const int hintGutterHeight = isPortraitInverted ? 50 : 0;
-  const int startY = 60 + hintGutterHeight;
-  const int availableHeight = screenHeight - startY - lineHeight;
-  // Clamp to at least one item to avoid division by zero and empty paging.
-  return std::max(1, availableHeight / lineHeight);
-}
-
 void EpubReaderChapterSelectionActivity::onEnter() {
   Activity::onEnter();
-
-  if (!epub) {
-    return;
+  {
+    RenderLock lock(*this);
+    filenameFontSystem.ensureLoaded(renderer);
   }
+  ignoreInitialUpRelease = mappedInput.isPhysicalPressed(MappedInputManager::Button::Up);
+  ignoreInitialDownRelease = mappedInput.isPhysicalPressed(MappedInputManager::Button::Down);
+  mappedInput.setReaderTouchscreenOverride(true);
 
-  selectorIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
-  if (selectorIndex == -1) {
-    selectorIndex = 0;
-  }
-
-  // Trigger first update
+  // epub is a required collaborator: the caller dereferences it before constructing
+  // this activity, and loop()/render() use it unguarded on every frame.
+  selectorIndex = currentTocIndex;
+  if (selectorIndex < 0) selectorIndex = 0;
+  topIndex = 0;
+  visibleRows = 1;
+  initialViewportPending = true;
+  uiReady = false;
+  applySharedUiTheme(app, uiTarget);
+  app.on(ACTION_ROW, &EpubReaderChapterSelectionActivity::onRowEvent, this);
+  app.setScreen(&EpubReaderChapterSelectionActivity::chapterScreen, this);
   requestUpdate();
 }
 
-void EpubReaderChapterSelectionActivity::onExit() { Activity::onExit(); }
+void EpubReaderChapterSelectionActivity::onExit() {
+  mappedInput.setReaderTouchscreenOverride(false);
+  Activity::onExit();
+}
+
+void EpubReaderChapterSelectionActivity::selectChapter() {
+  const auto tocItem = epub->getTocItem(selectorIndex);
+  if (tocItem.spineIndex < 0) {
+    ActivityResult result;
+    result.isCancelled = true;
+    setResult(std::move(result));
+  } else {
+    setResult(ChapterResult{tocItem.spineIndex, tocItem.anchor});
+  }
+  finish();
+}
+
+void EpubReaderChapterSelectionActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
+  auto* self = static_cast<EpubReaderChapterSelectionActivity*>(user);
+  if (event.value < 0 || event.value >= self->getTotalItems()) return;
+  self->selectorIndex = event.value;
+  self->app.clearTapFlash();
+  self->selectChapter();
+}
 
 void EpubReaderChapterSelectionActivity::loop() {
-  const int pageItems = getPageItems();
-  const int totalItems = getTotalItems();
+  // A held side shortcut opens this list before its release. Keep that hold
+  // from scrolling the new list or selecting a different chapter.
+  if (InputReleaseGuard::consumeInitialRelease(mappedInput, MappedInputManager::Button::Up, ignoreInitialUpRelease) ||
+      InputReleaseGuard::consumeInitialRelease(mappedInput, MappedInputManager::Button::Down,
+                                               ignoreInitialDownRelease)) {
+    return;
+  }
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    const auto newSpineIndex = epub->getSpineIndexForTocIndex(selectorIndex);
-    if (newSpineIndex == -1) {
-      ActivityResult result;
-      result.isCancelled = true;
-      setResult(std::move(result));
-      finish();
-    } else {
-      setResult(ChapterResult{newSpineIndex});
-      finish();
-    }
-  } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+  const int totalItems = getTotalItems();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const Rect header = TouchHeaderBackButton::headerRect(renderer, mappedInput, safe);
+  if (TouchHeaderBackButton::wasTapped(mappedInput, header) ||
+      mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     ActivityResult result;
     result.isCancelled = true;
     setResult(std::move(result));
     finish();
+    return;
   }
 
-  buttonNavigator.onNextRelease([this, totalItems] {
-    selectorIndex = ButtonNavigator::nextIndex(selectorIndex, totalItems);
+  if (uiReady) {
+    const fui::InputSnapshot snap = touchSnapshotFrom(mappedInput);
+    if (snap.touchPressed || snap.touchReleased) {
+      const auto event = app.route(snap);
+      if (app.invalidated()) requestUpdate();
+      if (event) return;
+    }
+  }
+
+  const auto swipe = mappedInput.wasSwipe();
+  if (swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down) {
+    const int delta = swipe == MappedInputManager::SwipeDir::Up ? visibleRows : -visibleRows;
+    const int next = scrollListBy(topIndex, delta, visibleRows, totalItems);
+    if (next != topIndex) {
+      topIndex = next;
+      requestUpdate();
+    }
+    return;
+  }
+
+  const auto moveSelection = [this, totalItems](const int index) {
+    selectorIndex = index;
+    topIndex = followListSelection(selectorIndex, topIndex, visibleRows, totalItems);
     requestUpdate();
+  };
+  buttonNavigator.onNextRelease(
+      [this, totalItems, &moveSelection] { moveSelection(ButtonNavigator::nextIndex(selectorIndex, totalItems)); });
+  buttonNavigator.onPreviousRelease(
+      [this, totalItems, &moveSelection] { moveSelection(ButtonNavigator::previousIndex(selectorIndex, totalItems)); });
+  buttonNavigator.onNextContinuous([this, totalItems, &moveSelection] {
+    moveSelection(ButtonNavigator::nextPageIndex(selectorIndex, totalItems, visibleRows));
+  });
+  buttonNavigator.onPreviousContinuous([this, totalItems, &moveSelection] {
+    moveSelection(ButtonNavigator::previousPageIndex(selectorIndex, totalItems, visibleRows));
   });
 
-  buttonNavigator.onPreviousRelease([this, totalItems] {
-    selectorIndex = ButtonNavigator::previousIndex(selectorIndex, totalItems);
-    requestUpdate();
-  });
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) selectChapter();
+}
 
-  buttonNavigator.onNextContinuous([this, totalItems, pageItems] {
-    selectorIndex = ButtonNavigator::nextPageIndex(selectorIndex, totalItems, pageItems);
-    requestUpdate();
-  });
+void EpubReaderChapterSelectionActivity::chapterScreen(UiApp::ScreenType& screen, void* user) {
+  static_cast<EpubReaderChapterSelectionActivity*>(user)->buildChapterScreen(screen);
+}
 
-  buttonNavigator.onPreviousContinuous([this, totalItems, pageItems] {
-    selectorIndex = ButtonNavigator::previousPageIndex(selectorIndex, totalItems, pageItems);
-    requestUpdate();
-  });
+void EpubReaderChapterSelectionActivity::buildChapterScreen(UiApp::ScreenType& screen) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  setUiContentMargin(screen, renderer,
+                     fui::Insets{static_cast<int16_t>(TouchHeaderBackButton::contentTop(renderer, mappedInput, safe.y)),
+                                 static_cast<int16_t>(renderer.getScreenWidth() - safe.x - safe.width),
+                                 static_cast<int16_t>(renderer.getScreenHeight() - safe.y - safe.height),
+                                 static_cast<int16_t>(safe.x)});
+  screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
+
+  const int totalItems = getTotalItems();
+  FilenameUiFontScope fonts(uiTarget, renderer);
+  fui::ListProps props;
+  props.labelText = screen.theme().bodyText;
+  const auto rows = configureUiList(props, screen.theme(), screen.body());
+  visibleRows = rows > 0 ? rows : 1;
+  topIndex = initialViewportPending ? followListSelection(selectorIndex, 0, visibleRows, totalItems)
+                                    : scrollListBy(topIndex, 0, visibleRows, totalItems);
+  initialViewportPending = false;
+
+  const size_t drawCount =
+      std::min({static_cast<size_t>(visibleRows), CHAPTER_WINDOW_SIZE, static_cast<size_t>(totalItems - topIndex)});
+  for (size_t i = 0; i < drawCount; ++i) {
+    const auto item = epub->getTocItem(topIndex + static_cast<int>(i));
+    const size_t indent = item.level > 0 ? static_cast<size_t>(item.level - 1) * 2 : 0;
+    labelWindow[i].assign(indent, ' ');
+    labelWindow[i] += item.title;
+    itemWindow[i] = fui::ListItem{};
+    itemWindow[i].label = labelWindow[i].c_str();
+    itemWindow[i].actionValue = static_cast<int16_t>(topIndex + static_cast<int>(i));
+  }
+
+  props.items = itemWindow.data();
+  props.count = static_cast<uint16_t>(drawCount);
+  props.selectedIndex = static_cast<int16_t>(selectorIndex - topIndex);
+  props.action = ACTION_ROW;
+  props.inputMask = fui::InputTouch;
+  props.topIndex = 0;
+  screen.list(props);
+  fui::drawListScrollIndicator(screen.target(), screen.body(), static_cast<size_t>(totalItems), visibleRows, topIndex,
+                               screen.theme().listScrollWidth, screen.theme().listScrollSide,
+                               screen.theme().listScrollInset);
 }
 
 void EpubReaderChapterSelectionActivity::render(RenderLock&&) {
   renderer.clearScreen();
-
-  const auto pageWidth = renderer.getScreenWidth();
-  const auto orientation = renderer.getOrientation();
-  // Landscape orientation: reserve a horizontal gutter for button hints.
-  const bool isLandscapeCw = orientation == GfxRenderer::Orientation::LandscapeClockwise;
-  const bool isLandscapeCcw = orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
-  // Inverted portrait: reserve vertical space for hints at the top.
-  const bool isPortraitInverted = orientation == GfxRenderer::Orientation::PortraitInverted;
-  const int hintGutterWidth = (isLandscapeCw || isLandscapeCcw) ? 30 : 0;
-  // Landscape CW places hints on the left edge; CCW keeps them on the right.
-  const int contentX = isLandscapeCw ? hintGutterWidth : 0;
-  const int contentWidth = pageWidth - hintGutterWidth;
-  const int hintGutterHeight = isPortraitInverted ? 50 : 0;
-  const int contentY = hintGutterHeight;
-  const int pageItems = getPageItems();
-  const int totalItems = getTotalItems();
-
-  // Manual centering to honor content gutters.
-  const int titleX =
-      contentX + (contentWidth - renderer.getTextWidth(UI_12_FONT_ID, tr(STR_SELECT_CHAPTER), EpdFontFamily::BOLD)) / 2;
-  renderer.drawText(UI_12_FONT_ID, titleX, 15 + contentY, tr(STR_SELECT_CHAPTER), true, EpdFontFamily::BOLD);
-
-  const auto pageStartIndex = selectorIndex / pageItems * pageItems;
-  // Highlight only the content area, not the hint gutters.
-  renderer.fillRect(contentX, 60 + contentY + (selectorIndex % pageItems) * 30 - 2, contentWidth - 1, 30);
-
-  for (int i = 0; i < pageItems; i++) {
-    int itemIndex = pageStartIndex + i;
-    if (itemIndex >= totalItems) break;
-    const int displayY = 60 + contentY + i * 30;
-    const bool isSelected = (itemIndex == selectorIndex);
-
-    auto item = epub->getTocItem(itemIndex);
-
-    // Indent per TOC level while keeping content within the gutter-safe region.
-    const int indentSize = contentX + 20 + (item.level - 1) * 15;
-    const std::string chapterName =
-        renderer.truncatedText(UI_10_FONT_ID, item.title.c_str(), contentWidth - 40 - indentSize);
-
-    renderer.drawText(UI_10_FONT_ID, indentSize, displayY, chapterName.c_str(), !isSelected);
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const Rect header = TouchHeaderBackButton::headerRect(renderer, mappedInput, safe);
+  if (mappedInput.hasTouchHardware()) {
+    TouchHeaderBackButton::draw(renderer, uiTarget, header, tr(STR_SELECT_CHAPTER), true);
+  } else {
+    GUI.drawHeader(renderer, header, tr(STR_SELECT_CHAPTER), nullptr, true);
   }
-
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  uiReady = false;
+  renderUiApp(app, uiTarget);
+  uiReady = true;
+  const auto labels =
+      mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, true);
-
   renderer.displayBuffer();
 }

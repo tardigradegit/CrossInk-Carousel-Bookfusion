@@ -4,17 +4,23 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <Utf8.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "RecentBooksStore.h"
 #include "activities/reader/BookReadingStats.h"
+#include "components/TouchRegistry.h"
 #include "components/UITheme.h"
+#include "components/UiAppHelpers.h"
 #include "components/icons/cover.h"
+#include "components/icons/readingStatsIcons.h"
 #include "fontIds.h"
 
 namespace {
@@ -22,15 +28,17 @@ namespace {
 // with the same visual treatment as Lyra Flow.
 constexpr int kCenterCoverMaxW = LyraCarouselTheme::kCenterCoverW;
 constexpr int kCenterCoverMaxH = LyraCarouselTheme::kCenterCoverH;
+constexpr int kCenterThumbW = LyraCarouselTheme::kCenterThumbW;
+constexpr int kCenterThumbH = LyraCarouselTheme::kCenterThumbH;
 constexpr int kSideCoverMaxW = LyraCarouselTheme::kSideCoverW;
 constexpr int kSideCoverMaxH = LyraCarouselTheme::kSideCoverH;
 constexpr int kCoverTopPad = 18;
-constexpr int kCenterCoverVisualInset = 10;
-constexpr int kCarouselVerticalLift = 8;
-constexpr int kBaseDisplayCenterW = (kCenterCoverMaxW * 86) / 100;
-constexpr int kBaseDisplayCenterH = (kCenterCoverMaxH * 86) / 100;
-constexpr int kDisplayCenterW = std::min(kCenterCoverMaxW, kBaseDisplayCenterW + 24);
-constexpr int kDisplayCenterH = std::min(kCenterCoverMaxH, kBaseDisplayCenterH + 24);
+constexpr int kCenterCoverVisualInset = LyraCarouselTheme::kCenterCoverVisualInset;
+constexpr int kCarouselVerticalLift = 24;
+constexpr int kBaseDisplayCenterW = LyraCarouselTheme::kBaseDisplayCenterW;
+constexpr int kBaseDisplayCenterH = LyraCarouselTheme::kBaseDisplayCenterH;
+constexpr int kDisplayCenterW = LyraCarouselTheme::kDisplayCenterW;
+constexpr int kDisplayCenterH = LyraCarouselTheme::kDisplayCenterH;
 constexpr int kNearSideW = (kBaseDisplayCenterW * 26) / 100;
 constexpr int kFarSideW = (kBaseDisplayCenterW * 21) / 100;
 constexpr int kNearSideInnerH = (kBaseDisplayCenterH * 90) / 100;
@@ -55,7 +63,10 @@ constexpr int kMenuLabelTopGap = 3;
 constexpr int kMenuLabelBottomGap = 4;
 constexpr int kMenuRowDrop = 31;
 
-constexpr int kStatsToProgressGap = 6;
+constexpr int kFooterTopGap = 10;
+constexpr int kFooterLabelToBarGap = 3;
+constexpr int kFooterProgressBarHeight = 5;
+constexpr int kFooterPercentTopGap = 2;
 
 constexpr int kCornerRadius = 6;
 constexpr int kThinOutlineW = 1;    // always-visible outline around centre cover
@@ -66,12 +77,14 @@ constexpr int kCenterOutlineW = 4;  // white ring around centre cover
 constexpr int kMenuIconSize = 32;  // must match actual bitmap dimensions
 constexpr int kMenuIconPad = 14;   // symmetric vertical padding → tile height = 60
 constexpr int kHighlightPad = 7;   // highlight padding around the selected icon
+constexpr size_t kMenuLabelBufferSize = 96;
 // Row is anchored to the bottom of the screen, just above button hints
-constexpr int kButtonHintsH = LyraCarouselMetrics::values.buttonHintsHeight;
 
 struct MenuLayoutMetrics {
   int tileH;
   int tileW;
+  int x;
+  int width;
   int labelLineHeight;
   int rowY;
   int labelY;
@@ -80,10 +93,17 @@ struct MenuLayoutMetrics {
 MenuLayoutMetrics computeMenuLayout(const GfxRenderer& renderer, int buttonCount) {
   const int tileH = kMenuIconPad + kMenuIconSize + kMenuIconPad;
   const int labelLineHeight = renderer.getLineHeight(kMenuLabelFontId);
-  const int rowY = renderer.getScreenHeight() - kButtonHintsH - tileH - kMenuLabelTopGap - labelLineHeight -
-                   kMenuLabelBottomGap + kMenuRowDrop;
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int rowY = safe.y + safe.height - tileH - kMenuLabelTopGap - labelLineHeight - kMenuLabelBottomGap +
+                   std::min(kMenuRowDrop, kMenuLabelTopGap + labelLineHeight + kMenuLabelBottomGap);
   return {
-      tileH, renderer.getScreenWidth() / buttonCount, labelLineHeight, rowY, rowY - kMenuLabelTopGap - labelLineHeight,
+      tileH,
+      safe.width / buttonCount,
+      safe.x,
+      safe.width,
+      labelLineHeight,
+      rowY,
+      rowY - kMenuLabelTopGap - labelLineHeight,
   };
 }
 
@@ -97,6 +117,52 @@ Rect shrinkCenterCoverRect(const Rect& rect) {
   const int width = std::max(0, insetWidth);
   const int height = std::max(0, insetHeight);
   return Rect{rect.x + (rect.width - width) / 2, rect.y + (rect.height - height) / 2, width, height};
+}
+
+void removeLastUtf8Codepoint(char* text) {
+  if (!text) return;
+  const size_t len = strlen(text);
+  if (len == 0) return;
+
+  size_t lead = len - 1;
+  while (lead > 0 && (static_cast<unsigned char>(text[lead]) & 0xC0) == 0x80) {
+    --lead;
+  }
+  text[lead] = '\0';
+}
+
+void fitMenuLabel(const GfxRenderer& renderer, const char* label, int maxWidth, char* out, size_t outSize) {
+  if (!out || outSize == 0) return;
+  out[0] = '\0';
+  if (!label || maxWidth <= 0) return;
+
+  snprintf(out, outSize, "%s", label);
+  out[outSize - 1] = '\0';
+  const int safeLen = utf8SafeTruncateBuffer(out, static_cast<int>(strlen(out)));
+  out[safeLen] = '\0';
+
+  if (renderer.getTextWidth(kMenuLabelFontId, out, EpdFontFamily::REGULAR) <= maxWidth) {
+    return;
+  }
+
+  constexpr char ellipsis[] = "\xe2\x80\xa6";
+  char candidate[kMenuLabelBufferSize];
+  while (out[0] != '\0') {
+    removeLastUtf8Codepoint(out);
+    snprintf(candidate, sizeof(candidate), "%s%s", out, ellipsis);
+    candidate[sizeof(candidate) - 1] = '\0';
+    if (renderer.getTextWidth(kMenuLabelFontId, candidate, EpdFontFamily::REGULAR) <= maxWidth) {
+      snprintf(out, outSize, "%s", candidate);
+      out[outSize - 1] = '\0';
+      return;
+    }
+  }
+
+  snprintf(out, outSize, "%s", ellipsis);
+  out[outSize - 1] = '\0';
+  if (renderer.getTextWidth(kMenuLabelFontId, out, EpdFontFamily::REGULAR) > maxWidth) {
+    out[0] = '\0';
+  }
 }
 
 Rect computeCenterCoverSlotRect(const GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks) {
@@ -115,6 +181,76 @@ Rect computeCenterCoverSlotRect(const GfxRenderer& renderer, Rect rect, const st
   const int centerDrawY = centerTileY + kCenterCoverTopInset - kCarouselVerticalLift;
   const int centerX = (screenW - kDisplayCenterW) / 2;
   return Rect{centerX, centerDrawY, kDisplayCenterW, kDisplayCenterH};
+}
+
+void registerCoverTarget(const GfxRenderer& renderer, int bookIdx, Rect rect, int bookCount, int* registeredIds,
+                         int& registeredCount) {
+  if (bookIdx < 0 || bookIdx >= bookCount || rect.width <= 0 || rect.height <= 0) return;
+  for (int i = 0; i < registeredCount; ++i) {
+    if (registeredIds[i] == bookIdx) return;
+  }
+  if (registeredCount < LyraCarouselMetrics::values.homeRecentBooksCount) {
+    registeredIds[registeredCount++] = bookIdx;
+  }
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int right = std::min(rect.x + rect.width, safe.x + safe.width);
+  const int bottom = std::min(rect.y + rect.height, safe.y + safe.height);
+  rect.x = std::max(rect.x, safe.x);
+  rect.y = std::max(rect.y, safe.y);
+  rect.width = right - rect.x;
+  rect.height = bottom - rect.y;
+  if (rect.width > 0 && rect.height > 0) TouchRegistry::getInstance().add(rect, bookIdx, TouchRegistry::Cover);
+}
+
+void registerCarouselCoverTouchTargets(const GfxRenderer& renderer, Rect rect,
+                                       const std::vector<RecentBook>& recentBooks, int centerIdx) {
+  const int bookCount = static_cast<int>(recentBooks.size());
+  if (bookCount <= 0 || centerIdx < 0 || centerIdx >= bookCount) return;
+
+  const int screenW = renderer.getScreenWidth();
+  const Rect centerCoverSlotRect = computeCenterCoverSlotRect(renderer, rect, recentBooks);
+  const int centerX = centerCoverSlotRect.x;
+  const int sideMaxHeight = std::max(kNearSideInnerH, kNearSideOuterH);
+  const int sideTileY = centerCoverSlotRect.y + (kDisplayCenterH - sideMaxHeight) / 2;
+  const int nearOverlap = 4;
+  const int farOverlap = 2;
+  constexpr int nearCoverInset = 10;
+  const int baseLeftNearX = centerX - kNearSideW + nearOverlap;
+  const int baseRightNearX = centerX + kDisplayCenterW - nearOverlap;
+  const int leftNearX = baseLeftNearX + nearCoverInset;
+  const int rightNearX = baseRightNearX - nearCoverInset;
+  const int leftFarX = std::max(0, baseLeftNearX - kFarSideW + farOverlap);
+  const int rightFarX = std::min(screenW - kFarSideW, baseRightNearX + kNearSideW - farOverlap);
+  int registeredIds[LyraCarouselMetrics::values.homeRecentBooksCount] = {-1, -1, -1};
+  int registeredCount = 0;
+
+  const int leftNearIdx = (centerIdx + bookCount - 1) % bookCount;
+  const int leftFarIdx = (centerIdx + bookCount - 2) % bookCount;
+  const int rightNearIdx = (centerIdx + 1) % bookCount;
+  const int rightFarIdx = (centerIdx + 2) % bookCount;
+
+  if (bookCount >= 5) {
+    registerCoverTarget(renderer, leftFarIdx,
+                        Rect{leftFarX, sideTileY, kFarSideW, std::max(kFarSideInnerH, kFarSideOuterH)}, bookCount,
+                        registeredIds, registeredCount);
+  }
+  if (bookCount >= 4) {
+    registerCoverTarget(renderer, rightFarIdx,
+                        Rect{rightFarX, sideTileY, kFarSideW, std::max(kFarSideOuterH, kFarSideInnerH)}, bookCount,
+                        registeredIds, registeredCount);
+  }
+  if (bookCount >= 2) {
+    registerCoverTarget(renderer, leftNearIdx,
+                        Rect{leftNearX, sideTileY, kNearSideW, std::max(kNearSideInnerH, kNearSideOuterH)}, bookCount,
+                        registeredIds, registeredCount);
+  }
+  if (bookCount >= 3) {
+    registerCoverTarget(renderer, rightNearIdx,
+                        Rect{rightNearX, sideTileY, kNearSideW, std::max(kNearSideOuterH, kNearSideInnerH)}, bookCount,
+                        registeredIds, registeredCount);
+  }
+  registerCoverTarget(renderer, centerIdx, shrinkCenterCoverRect(centerCoverSlotRect), bookCount, registeredIds,
+                      registeredCount);
 }
 
 void drawMenuBookmarkIcon(const GfxRenderer& renderer, int x, int y, bool selected) {
@@ -155,6 +291,21 @@ void fillPerspectiveSilhouette(const GfxRenderer& renderer, int x, int y, int wi
   }
 }
 
+void formatCompactReadingTime(uint32_t seconds, char* buf, size_t len) {
+  if (seconds < 60) {
+    snprintf(buf, len, "%s", tr(STR_STATS_LESS_THAN_MIN));
+    return;
+  }
+
+  const uint32_t hours = seconds / 3600;
+  const uint32_t minutes = (seconds % 3600) / 60;
+  if (hours == 0) {
+    snprintf(buf, len, "%lum", static_cast<unsigned long>(minutes));
+  } else {
+    snprintf(buf, len, "%luh %lum", static_cast<unsigned long>(hours), static_cast<unsigned long>(minutes));
+  }
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -171,6 +322,7 @@ void LyraCarouselTheme::setPreRenderIndex(int idx) {
 void LyraCarouselTheme::drawCarouselBorder(GfxRenderer& renderer, Rect coverRect,
                                            const std::vector<RecentBook>& recentBooks, int centerIdx,
                                            bool inCarouselRow) const {
+  registerCarouselCoverTouchTargets(renderer, coverRect, recentBooks, centerIdx);
   if (!inCarouselRow) return;
   Rect borderRect = shrinkCenterCoverRect(computeCenterCoverSlotRect(renderer, coverRect, recentBooks));
   renderer.drawRoundedRect(borderRect.x, borderRect.y, borderRect.width, borderRect.height, kSelectionLineW,
@@ -185,8 +337,10 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
                                             bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,
                                             const std::function<bool()>& storeCoverBuffer,
                                             const BookReadingStats* stats, float progressPercent,
-                                            const std::vector<std::vector<uint8_t>>* /*thumbDataBuffers*/,
-                                            const std::vector<DecodedThumb>* /*decodedThumbs*/) const {
+                                            const GlobalReadingStats* globalStats,
+                                            const char* currentChapterTitle) const {
+  (void)globalStats;
+  (void)currentChapterTitle;
   // Reserved for future use: tells the carousel whether Home restored a cached frame buffer.
   (void)bufferRestored;
   if (recentBooks.empty()) {
@@ -218,8 +372,9 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
   const int screenW = renderer.getScreenWidth();
   const int textMaxWidth = std::min(screenW - 40, kCenterCoverMaxW + 40);
   const auto titleLines =
-      renderer.wrappedText(kTitleFontId, recentBooks[centerIdx].title.c_str(), textMaxWidth, 2, EpdFontFamily::BOLD);
-  const int titleLineHeight = renderer.getLineHeight(kTitleFontId);
+      renderer.wrappedText(renderer.filenameFontId(kTitleFontId), recentBooks[centerIdx].title.c_str(), textMaxWidth, 2,
+                           EpdFontFamily::BOLD);
+  const int titleLineHeight = renderer.getLineHeight(renderer.filenameFontId(kTitleFontId));
   const int titleBlockHeight = titleLineHeight * static_cast<int>(titleLines.size());
   const int reservedTitleBlockHeight = titleLineHeight * 2;
   const int titleY = rect.y + kTitleTopClearance;
@@ -246,7 +401,7 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
     outRect = shrinkCenterCoverRect(centerCoverSlotRect);
 
     if (!book.coverBmpPath.empty()) {
-      const std::string thumbPath = UITheme::getCoverThumbPath(book.coverBmpPath, kCenterCoverMaxW, kCenterCoverMaxH);
+      const std::string thumbPath = UITheme::getCoverThumbPath(book.coverBmpPath, kCenterThumbW, kCenterThumbH);
       FsFile file;
       if (Storage.openFileForRead("HOME", thumbPath, file)) {
         Bitmap bitmap(file);
@@ -294,16 +449,17 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
     const int fallbackTitleY = iconY + 32 + kFallbackIconGap;
     const int fallbackTitleW = outRect.width - kFallbackTitlePadX * 2;
     const int fallbackTitleH = outRect.y + outRect.height - kFallbackTitlePadBottom - fallbackTitleY;
-    const int fallbackLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+    const int fallbackLineHeight = renderer.getLineHeight(renderer.filenameFontId(UI_10_FONT_ID));
     const int maxFallbackLines = std::clamp(fallbackTitleH / std::max(1, fallbackLineHeight), 1, 4);
-    const auto fallbackTitleLines =
-        renderer.wrappedText(UI_10_FONT_ID, book.title.c_str(), fallbackTitleW, maxFallbackLines, EpdFontFamily::BOLD);
+    const auto fallbackTitleLines = renderer.wrappedText(renderer.filenameFontId(UI_10_FONT_ID), book.title.c_str(),
+                                                         fallbackTitleW, maxFallbackLines, EpdFontFamily::BOLD);
     const int fallbackBlockH = fallbackLineHeight * static_cast<int>(fallbackTitleLines.size());
     int fallbackLineY = fallbackTitleY + std::max(0, (fallbackTitleH - fallbackBlockH) / 2);
     for (const auto& line : fallbackTitleLines) {
-      const int lineW = renderer.getTextWidth(UI_10_FONT_ID, line.c_str(), EpdFontFamily::BOLD);
-      renderer.drawText(UI_10_FONT_ID, outRect.x + (outRect.width - lineW) / 2, fallbackLineY, line.c_str(), false,
-                        EpdFontFamily::BOLD);
+      const int lineW =
+          renderer.getTextWidth(renderer.filenameFontId(UI_10_FONT_ID), line.c_str(), EpdFontFamily::BOLD);
+      renderer.drawText(renderer.filenameFontId(UI_10_FONT_ID), outRect.x + (outRect.width - lineW) / 2, fallbackLineY,
+                        line.c_str(), false, EpdFontFamily::BOLD);
       fallbackLineY += fallbackLineHeight;
     }
     return false;
@@ -367,9 +523,10 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
     const int titleVerticalInset = (reservedTitleBlockHeight - titleBlockHeight) / 2;
     int currentTitleY = titleY + titleVerticalInset + kTitleDrawOffset;
     for (const auto& titleLine : titleLines) {
-      const int titleW = renderer.getTextWidth(kTitleFontId, titleLine.c_str(), EpdFontFamily::BOLD);
-      renderer.drawText(kTitleFontId, textCenterX - titleW / 2, currentTitleY, titleLine.c_str(), true,
-                        EpdFontFamily::BOLD);
+      const int titleW =
+          renderer.getTextWidth(renderer.filenameFontId(kTitleFontId), titleLine.c_str(), EpdFontFamily::BOLD);
+      renderer.drawText(renderer.filenameFontId(kTitleFontId), textCenterX - titleW / 2, currentTitleY,
+                        titleLine.c_str(), true, EpdFontFamily::BOLD);
       currentTitleY += titleLineHeight;
     }
 
@@ -385,69 +542,78 @@ void LyraCarouselTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect,
       dotX += kDotSize + kDotGap;
     }
 
-    // Lyra-style per-book stats, centered below the cover.
-    const int statsLineHeight = renderer.getLineHeight(SMALL_FONT_ID);
-    const int progressLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
-    const bool hasStats = (stats != nullptr && stats->sessionCount > 0);
-    const bool hasProgress = progressPercent >= 0.0f;
-    constexpr int footerTopPad = 2;
-    int infoY = dotsY + kDotSize + 8 + footerTopPad;
-
-    if (hasStats) {
-      char buf[48];
-      char statLine[64];
-      BookReadingStats::formatDuration(stats->totalReadingSeconds, buf, sizeof(buf));
-      snprintf(statLine, sizeof(statLine), "%s%s", tr(STR_STATS_TOTAL_TIME), buf);
-      const int totalTimeW = renderer.getTextWidth(SMALL_FONT_ID, statLine);
-      renderer.drawText(SMALL_FONT_ID, textCenterX - totalTimeW / 2, infoY, statLine, true);
-      infoY += statsLineHeight + kStatsToProgressGap;
-    }
-
-    if (hasProgress) {
-      constexpr int progressBarHeight = 4;
-      constexpr int progressTopPad = 2;
-      const int progressBarWidth = centerCoverSlotRect.width;
-      const int filledWidth =
-          std::clamp(static_cast<int>((progressPercent / 100.0f) * progressBarWidth), 0, progressBarWidth);
-      char progressLabel[16];
-      snprintf(progressLabel, sizeof(progressLabel), "%.0f%%", progressPercent);
-      const int progressLabelW = renderer.getTextWidth(UI_10_FONT_ID, progressLabel, EpdFontFamily::BOLD);
-      renderer.drawText(UI_10_FONT_ID, textCenterX - progressLabelW / 2, infoY + progressTopPad, progressLabel, true,
-                        EpdFontFamily::BOLD);
-      const int progressBarX = textCenterX - progressBarWidth / 2;
-      const int progressBarY = infoY + progressTopPad + progressLineHeight + 2;
-      renderer.drawRect(progressBarX, progressBarY, progressBarWidth, progressBarHeight, true);
-      if (filledWidth > 0) {
-        renderer.fillRect(progressBarX, progressBarY, filledWidth, progressBarHeight, true);
-      }
-    }
-
     coverBufferStored = storeCoverBuffer();
     coverRendered = coverBufferStored;
   } else if (lastCenterCoverRect.width <= 0 || lastCenterCoverRect.height <= 0) {
     lastCenterCoverRect = shrinkCenterCoverRect(centerCoverSlotRect);
   }
 
+  drawReadingProgress(renderer, rect, recentBooks, stats, progressPercent);
+
   // Always outline the centre cover at its own edge (white ring sits outside the black line);
   // thicker when the carousel row is active
+  registerCarouselCoverTouchTargets(renderer, rect, recentBooks, centerIdx);
   const int outlineW = inCarouselRow ? kSelectionLineW : kThinOutlineW;
   renderer.drawRoundedRect(lastCenterCoverRect.x, lastCenterCoverRect.y, lastCenterCoverRect.width,
                            lastCenterCoverRect.height, outlineW, kCornerRadius, true);
+}
+
+void LyraCarouselTheme::drawReadingProgress(GfxRenderer& renderer, Rect rect,
+                                            const std::vector<RecentBook>& recentBooks, const BookReadingStats* stats,
+                                            float progressPercent) const {
+  if (recentBooks.empty()) return;
+  const int screenW = renderer.getScreenWidth();
+  const Rect centerCoverSlotRect = computeCenterCoverSlotRect(renderer, rect, recentBooks);
+  const Rect centerCoverRect = shrinkCenterCoverRect(centerCoverSlotRect);
+  const int dotsY = centerCoverSlotRect.y + centerCoverSlotRect.height + 8;
+  // Minimal-style reading progress footer below the cover.
+  constexpr int footerLabelFontId = UI_10_FONT_ID;
+  const int footerLabelLineHeight = renderer.getLineHeight(footerLabelFontId);
+  const bool hasStats = (stats != nullptr && stats->sessionCount > 0);
+  const bool hasProgress = progressPercent >= 0.0f;
+  int infoY = dotsY + kDotSize + kFooterTopGap;
+  const int footerMaxWidth = std::max(0, screenW - 2 * LyraCarouselMetrics::values.contentSidePadding);
+  const int footerWidth = std::min(footerMaxWidth, centerCoverRect.width);
+  const int footerX = centerCoverRect.x + (centerCoverRect.width - footerWidth) / 2;
+
+  if (hasStats) {
+    char buf[48];
+    formatCompactReadingTime(stats->totalReadingSeconds, buf, sizeof(buf));
+    const auto timeLabel = renderer.truncatedText(footerLabelFontId, buf, footerWidth, EpdFontFamily::REGULAR);
+    renderer.drawText(footerLabelFontId, footerX, infoY, timeLabel.c_str(), true, EpdFontFamily::REGULAR);
+  }
+
+  if (hasProgress) {
+    const int progressBarY = infoY + (hasStats ? footerLabelLineHeight + kFooterLabelToBarGap : 0);
+    const float clampedProgress = std::clamp(progressPercent, 0.0f, 100.0f);
+    const int filledWidth = std::clamp(static_cast<int>((clampedProgress / 100.0f) * footerWidth), 0, footerWidth);
+    char progressLabel[16];
+    snprintf(progressLabel, sizeof(progressLabel), "%.0f%%", clampedProgress);
+    renderer.fillRectDither(footerX, progressBarY, footerWidth, kFooterProgressBarHeight, Color::LightGray);
+    if (filledWidth > 0) {
+      renderer.fillRect(footerX, progressBarY, filledWidth, kFooterProgressBarHeight, true);
+    }
+    const int progressLabelW = renderer.getTextWidth(footerLabelFontId, progressLabel, EpdFontFamily::REGULAR);
+    const int progressLabelY = progressBarY + kFooterProgressBarHeight + kFooterPercentTopGap;
+    renderer.drawText(footerLabelFontId, footerX + footerWidth - progressLabelW, progressLabelY, progressLabel, true,
+                      EpdFontFamily::REGULAR);
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Horizontal icon-only menu row — anchored to bottom of screen
 // ---------------------------------------------------------------------------
 void LyraCarouselTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
-                                       const std::function<std::string(int index)>& buttonLabel,
+                                       const std::function<const char*(int index)>& buttonLabel,
                                        const std::function<UIIcon(int index)>& rowIcon) const {
   if (buttonCount <= 0) return;
   // Rect is retained by the BaseTheme interface; this carousel menu anchors to the screen bottom.
 
   const MenuLayoutMetrics metrics = computeMenuLayout(renderer, buttonCount);
+  registerButtonMenuTouchTargets(renderer, buttonCount);
 
   for (int i = 0; i < buttonCount; ++i) {
-    const int tileX = i * metrics.tileW;
+    const int tileX = metrics.x + i * metrics.tileW;
     const int iconX = tileX + (metrics.tileW - kMenuIconSize) / 2;
     const int iconY = metrics.rowY + kMenuIconPad;
 
@@ -464,65 +630,41 @@ void LyraCarouselTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int but
       if (icon == UIIcon::BookmarkIcon) {
         drawMenuBookmarkIcon(renderer, iconX, iconY, selected);
       } else {
-        const uint8_t* bmp = iconForName(icon, kMenuIconSize);
+        const freeink::Icon* bmp = iconForName(icon, kMenuIconSize);
         if (bmp != nullptr) {
           if (selected)
-            renderer.drawIconInverted(bmp, iconX, iconY, kMenuIconSize, kMenuIconSize);
+            drawLucideIcon(renderer, *bmp, iconX, iconY, false);
           else
-            renderer.drawIcon(bmp, iconX, iconY, kMenuIconSize, kMenuIconSize);
+            drawLucideIcon(renderer, *bmp, iconX, iconY);
         }
       }
     }
   }
 
-  renderer.fillRect(0, metrics.labelY, renderer.getScreenWidth(), metrics.labelLineHeight, false);
+  renderer.fillRect(metrics.x, metrics.labelY, metrics.width, metrics.labelLineHeight, false);
   if (selectedIndex >= 0 && selectedIndex < buttonCount && buttonLabel != nullptr) {
-    const std::string labelStr = buttonLabel(selectedIndex);
-    const auto centeredLabel =
-        renderer.truncatedText(kMenuLabelFontId, labelStr.c_str(), renderer.getScreenWidth() - 40);
-    const int labelWidth = renderer.getTextWidth(kMenuLabelFontId, centeredLabel.c_str(), EpdFontFamily::REGULAR);
-    renderer.drawText(kMenuLabelFontId, (renderer.getScreenWidth() - labelWidth) / 2, metrics.labelY + 2,
-                      centeredLabel.c_str(), true, EpdFontFamily::REGULAR);
+    char centeredLabel[kMenuLabelBufferSize];
+    fitMenuLabel(renderer, buttonLabel(selectedIndex), metrics.width - 40, centeredLabel, sizeof(centeredLabel));
+    const int labelWidth = renderer.getTextWidth(kMenuLabelFontId, centeredLabel, EpdFontFamily::REGULAR);
+    renderer.drawText(kMenuLabelFontId, metrics.x + (metrics.width - labelWidth) / 2, metrics.labelY + 2, centeredLabel,
+                      true, EpdFontFamily::REGULAR);
   }
 }
 
-void LyraCarouselTheme::drawButtonMenuSelectionOverlay(const GfxRenderer& renderer, int buttonCount, int selectedIndex,
-                                                       const std::function<std::string(int index)>& buttonLabel,
-                                                       const std::function<UIIcon(int index)>& rowIcon) const {
-  if (buttonCount <= 0 || selectedIndex < 0 || selectedIndex >= buttonCount) return;
-
+void LyraCarouselTheme::registerButtonMenuTouchTargets(const GfxRenderer& renderer, int buttonCount) const {
+  if (buttonCount <= 0) return;
   const MenuLayoutMetrics metrics = computeMenuLayout(renderer, buttonCount);
-
-  const int tileX = selectedIndex * metrics.tileW;
-  const int iconX = tileX + (metrics.tileW - kMenuIconSize) / 2;
-  const int iconY = metrics.rowY + kMenuIconPad;
-  const int highlightSize = kMenuIconSize + 2 * kHighlightPad;
-  const int highlightY = metrics.rowY + (metrics.tileH - highlightSize) / 2;
-
-  renderer.fillRoundedRect(iconX - kHighlightPad, highlightY, highlightSize, highlightSize, kCornerRadius,
-                           Color::Black);
-
-  if (rowIcon != nullptr) {
-    const UIIcon icon = rowIcon(selectedIndex);
-    if (icon == UIIcon::BookmarkIcon) {
-      drawMenuBookmarkIcon(renderer, iconX, iconY, true);
-    } else {
-      const uint8_t* bmp = iconForName(icon, kMenuIconSize);
-      if (bmp != nullptr) {
-        renderer.drawIconInverted(bmp, iconX, iconY, kMenuIconSize, kMenuIconSize);
-      }
-    }
+  const Rect touchRect = buttonMenuTouchRect(renderer, buttonCount);
+  for (int i = 0; i < buttonCount; ++i) {
+    TouchRegistry::getInstance().add(Rect{metrics.x + i * metrics.tileW, touchRect.y, metrics.tileW, touchRect.height},
+                                     i, TouchRegistry::Item);
   }
+}
 
-  renderer.fillRect(0, metrics.labelY, renderer.getScreenWidth(), metrics.labelLineHeight, false);
-  if (buttonLabel != nullptr) {
-    const std::string labelStr = buttonLabel(selectedIndex);
-    const auto centeredLabel =
-        renderer.truncatedText(kMenuLabelFontId, labelStr.c_str(), renderer.getScreenWidth() - 40);
-    const int labelWidth = renderer.getTextWidth(kMenuLabelFontId, centeredLabel.c_str(), EpdFontFamily::REGULAR);
-    renderer.drawText(kMenuLabelFontId, (renderer.getScreenWidth() - labelWidth) / 2, metrics.labelY + 2,
-                      centeredLabel.c_str(), true, EpdFontFamily::REGULAR);
-  }
+Rect LyraCarouselTheme::buttonMenuTouchRect(const GfxRenderer& renderer, const int buttonCount) {
+  if (buttonCount <= 0) return Rect{0, 0, 0, 0};
+  const MenuLayoutMetrics metrics = computeMenuLayout(renderer, buttonCount);
+  return Rect{metrics.x, metrics.labelY, metrics.width, metrics.rowY + metrics.tileH - metrics.labelY};
 }
 
 // ---------------------------------------------------------------------------
@@ -534,7 +676,9 @@ void LyraCarouselTheme::drawList(const GfxRenderer& renderer, Rect rect, int ite
                                  const std::function<UIIcon(int index)>& rowIcon,
                                  const std::function<std::string(int index)>& rowValue, bool highlightValue,
                                  const std::function<bool(int index)>& rowDimmed,
-                                 const std::function<bool(int index)>& isHeader) const {
+                                 const std::function<bool(int index)>& isHeader, const int rowHeightScale,
+                                 const bool showSelection) const {
   drawListWithMetrics(renderer, rect, itemCount, selectedIndex, rowTitle, rowSubtitle, rowIcon, rowValue,
-                      highlightValue, rowDimmed, isHeader, LyraCarouselMetrics::values, true);
+                      highlightValue, rowDimmed, isHeader, LyraCarouselMetrics::values, true, rowHeightScale,
+                      showSelection);
 }
