@@ -19,29 +19,16 @@ class BookFusionAuthActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  bool preventAutoSleep() override {
-    return state == CONNECTING || state == REQUESTING_CODE || state == WAITING_FOR_USER || state == POLLING;
-  }
+  bool preventAutoSleep() override { return state == REQUESTING_CODE || state == WAITING_FOR_USER || state == POLLING; }
 
  private:
-  enum State {
-    WIFI_SELECTION,
-    CONNECTING,
-    REQUESTING_CODE,
-    WAITING_FOR_USER,
-    POLLING,
-    SUCCESS,
-    EXPIRED,
-    DENIED,
-    FAILED
-  };
+  enum State { WIFI_SELECTION, REQUESTING_CODE, WAITING_FOR_USER, POLLING, SUCCESS, EXPIRED, DENIED, FAILED };
 
   State state = WIFI_SELECTION;
 
   // Device code response data (fixed-size buffers — no heap allocation)
   char deviceCode[256] = {};
   char userCode[16] = {};
-  char verificationUri[128] = {};
   int pollIntervalSec = 5;
   unsigned long pollExpireAt = 0;  // millis() deadline
   unsigned long nextPollAt = 0;    // millis() of next poll attempt

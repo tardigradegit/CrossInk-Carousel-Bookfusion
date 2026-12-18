@@ -1,70 +1,94 @@
 #include "BookFusionSyncClient.h"
 
 #include <ArduinoJson.h>
-#include <HTTPClient.h>
 #include <Logging.h>
-#include <WiFiClientSecure.h>
+#include <esp_http_client.h>
 
 #include <cstdio>
 #include <cstring>
 
 #include "BookFusionTokenStore.h"
 
+// Same device trust bundle and HTTP implementation as CrossInk's OTA client.
+extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
+
 namespace {
-// Add auth and accept headers to an authenticated request.
-void addAuthHeaders(HTTPClient& http) {
-  const std::string bearer = "Bearer " + BF_TOKEN_STORE.getToken();
-  http.addHeader("Authorization", bearer.c_str());
-  http.addHeader("Accept", BookFusionSyncClient::API_ACCEPT);
-}
+// ArduinoJson pulls from a bounded buffer. esp_http_client_read handles TLS
+// record boundaries and HTTP chunk framing, including long signed URLs.
+class Response {
+  esp_http_client_handle_t client = nullptr;
+  char buffer[512];
+  int cursor = 0;
+  int length = 0;
 
-// WiFiClientSecure::read() returns -1 between TLS records even when the
-// connection is still alive and more data is coming. ArduinoJson's Stream
-// reader treats -1 as a null byte, which corrupts mid-stream JSON parsing.
-// This wrapper blocks in read() until a byte is actually available, so
-// ArduinoJson only sees -1 at true EOF (connection closed + buffer drained).
-class BlockingStream : public Stream {
  public:
-  explicit BlockingStream(WiFiClientSecure& c) : _client(c) {}
-  int available() override { return _client.available(); }
-  int read() override {
-    while (_client.connected() || _client.available() > 0) {
-      if (_client.available() > 0) return _client.read();
-      delay(1);
-    }
-    return -1;
+  Response() = default;
+  Response(const Response&) = delete;
+  Response& operator=(const Response&) = delete;
+  ~Response() {
+    if (client) esp_http_client_cleanup(client);
   }
-  int peek() override { return _client.peek(); }
-  size_t write(uint8_t) override { return 0; }
 
- private:
-  WiFiClientSecure& _client;
+  int request(const char* url, const JsonDocument* body, bool authenticated = true) {
+    esp_http_client_config_t cfg{};
+    cfg.url = url;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.timeout_ms = 15000;
+    cfg.method = body ? HTTP_METHOD_POST : HTTP_METHOD_GET;
+    cfg.disable_auto_redirect = true;
+    client = esp_http_client_init(&cfg);
+    if (!client || esp_http_client_set_header(client, "Accept", BookFusionSyncClient::API_ACCEPT) != ESP_OK) return -1;
+    if (authenticated) {
+      const std::string bearer = "Bearer " + BF_TOKEN_STORE.getToken();
+      if (esp_http_client_set_header(client, "Authorization", bearer.c_str()) != ESP_OK) return -1;
+    }
+    std::string payload;
+    if (body) {
+      if (body->overflowed() || esp_http_client_set_header(client, "Content-Type", "application/json") != ESP_OK)
+        return -1;
+      serializeJson(*body, payload);
+    }
+    if (esp_http_client_open(client, payload.size()) != ESP_OK) return -1;
+    size_t sent = 0;
+    while (sent < payload.size()) {
+      int n = esp_http_client_write(client, payload.data() + sent, payload.size() - sent);
+      if (n <= 0) return -1;
+      sent += n;
+    }
+    if (esp_http_client_fetch_headers(client) < 0) return -1;
+    return esp_http_client_get_status_code(client);
+  }
+
+  int read() {
+    if (length < 0) return -1;
+    if (cursor >= length) {
+      length = esp_http_client_read(client, buffer, sizeof(buffer));
+      cursor = 0;
+      if (length <= 0) return -1;
+    }
+    return static_cast<unsigned char>(buffer[cursor++]);
+  }
+  size_t readBytes(char* dest, size_t count) {
+    size_t n = 0;
+    while (n < count) {
+      const int c = read();
+      if (c < 0) break;
+      dest[n++] = static_cast<char>(c);
+    }
+    return n;
+  }
 };
 }  // namespace
-
-// --- Device Code Auth ---
 
 BookFusionSyncClient::Error BookFusionSyncClient::requestDeviceCode(BookFusionDeviceCodeResponse& out) {
   char url[128];
   snprintf(url, sizeof(url), "%s/api/user/auth/device", BASE_URL);
   LOG_DBG("BFS", "Requesting device code: %s", url);
 
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  http.begin(secureClient, url);
-  http.addHeader("Accept", API_ACCEPT);
-  http.addHeader("Content-Type", "application/json");
-
+  Response response;
   JsonDocument body;
   body["client_id"] = CLIENT_ID;
-  String bodyStr;
-  serializeJson(body, bodyStr);
-
-  const int httpCode = http.POST(bodyStr);
-  String responseBody = http.getString();
-  http.end();
-
+  const int httpCode = response.request(url, &body, false);
   LOG_DBG("BFS", "requestDeviceCode response: %d", httpCode);
 
   if (httpCode < 0) {
@@ -75,19 +99,16 @@ BookFusionSyncClient::Error BookFusionSyncClient::requestDeviceCode(BookFusionDe
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, responseBody) != DeserializationError::Ok) {
+  if (deserializeJson(doc, response) != DeserializationError::Ok) {
     LOG_ERR("BFS", "requestDeviceCode JSON parse error");
     return JSON_ERROR;
   }
 
   strlcpy(out.deviceCode, doc["device_code"] | "", sizeof(out.deviceCode));
   strlcpy(out.userCode, doc["user_code"] | "", sizeof(out.userCode));
-  strlcpy(out.verificationUri, doc["verification_uri"] | "", sizeof(out.verificationUri));
   out.interval = doc["interval"] | 5;
   out.expiresIn = doc["expires_in"] | 600;
 
-  LOG_DBG("BFS", "Device code received: user_code=%s, interval=%ds, expires_in=%ds", out.userCode, out.interval,
-          out.expiresIn);
   return OK;
 }
 
@@ -96,24 +117,12 @@ BookFusionSyncClient::Error BookFusionSyncClient::pollForToken(const char* devic
   char url[128];
   snprintf(url, sizeof(url), "%s/api/user/auth/token", BASE_URL);
 
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  http.begin(secureClient, url);
-  http.addHeader("Accept", API_ACCEPT);
-  http.addHeader("Content-Type", "application/json");
-
+  Response response;
   JsonDocument body;
   body["grant_type"] = DEVICE_CODE_GRANT_TYPE;
   body["client_id"] = CLIENT_ID;
   body["device_code"] = deviceCode;
-  String bodyStr;
-  serializeJson(body, bodyStr);
-
-  const int httpCode = http.POST(bodyStr);
-  String responseBody = http.getString();
-  http.end();
-
+  const int httpCode = response.request(url, &body, false);
   LOG_DBG("BFS", "pollForToken response: %d", httpCode);
 
   if (httpCode < 0) {
@@ -121,7 +130,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::pollForToken(const char* devic
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, responseBody) != DeserializationError::Ok) {
+  if (deserializeJson(doc, response) != DeserializationError::Ok) {
     LOG_ERR("BFS", "pollForToken JSON parse error");
     return JSON_ERROR;
   }
@@ -131,7 +140,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::pollForToken(const char* devic
     if (token[0] == '\0') {
       return JSON_ERROR;
     }
-    strlcpy(outToken, token, tokenMaxLen);
+    if (strlcpy(outToken, token, tokenMaxLen) >= tokenMaxLen) return JSON_ERROR;
     LOG_DBG("BFS", "Token received");
     return OK;
   }
@@ -163,20 +172,11 @@ BookFusionSyncClient::Error BookFusionSyncClient::getProgress(uint32_t bookId, B
   snprintf(url, sizeof(url), "%s/api/user/books/%lu/reading_position", BASE_URL, (unsigned long)bookId);
   LOG_DBG("BFS", "getProgress: %s", url);
 
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  http.begin(secureClient, url);
-  addAuthHeaders(http);
-
-  const int httpCode = http.GET();
-
+  Response response;
+  const int httpCode = response.request(url, nullptr);
   if (httpCode == 200) {
-    String responseBody = http.getString();
-    http.end();
-
     JsonDocument doc;
-    if (deserializeJson(doc, responseBody) != DeserializationError::Ok) {
+    if (deserializeJson(doc, response) != DeserializationError::Ok) {
       LOG_ERR("BFS", "getProgress JSON parse error");
       return JSON_ERROR;
     }
@@ -189,7 +189,6 @@ BookFusionSyncClient::Error BookFusionSyncClient::getProgress(uint32_t bookId, B
     return OK;
   }
 
-  http.end();
   LOG_DBG("BFS", "getProgress response: %d", httpCode);
 
   if (httpCode == 404) return NOT_FOUND;
@@ -207,23 +206,12 @@ BookFusionSyncClient::Error BookFusionSyncClient::setProgress(uint32_t bookId, c
   snprintf(url, sizeof(url), "%s/api/user/books/%lu/reading_position", BASE_URL, (unsigned long)bookId);
   LOG_DBG("BFS", "setProgress: %s (%.2f%%)", url, pos.percentage);
 
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  http.begin(secureClient, url);
-  addAuthHeaders(http);
-  http.addHeader("Content-Type", "application/json");
-
+  Response response;
   JsonDocument body;
   body["percentage"] = pos.percentage;
   body["chapter_index"] = pos.chapterIndex;
   body["page_position_in_book"] = pos.pagePositionInBook;
-  String bodyStr;
-  serializeJson(body, bodyStr);
-
-  const int httpCode = http.POST(bodyStr);
-  http.end();
-
+  const int httpCode = response.request(url, &body);
   LOG_DBG("BFS", "setProgress response: %d", httpCode);
 
   if (httpCode == 200 || httpCode == 201) return OK;
@@ -240,42 +228,21 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   char url[128];
   snprintf(url, sizeof(url), "%s/api/user/books/search", BASE_URL);
 
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  // Force HTTP/1.0: the server closes the connection after the response body,
-  // so ArduinoJson can stream-parse via secureClient.connected() without
-  // buffering the full response in heap. The previous String-buffered approach
-  // caused intermittent JSON_ERROR when heap fragmentation prevented a
-  // contiguous allocation for String::reserve() on larger responses.
-  http.useHTTP10(true);
-  http.begin(secureClient, url);
-  addAuthHeaders(http);
-  http.addHeader("Content-Type", "application/json");
-
-  // Request BOOKS_PER_PAGE + 1 to detect hasMore without inspecting response headers.
-  static constexpr int BOOKS_PER_PAGE = 8;
-
+  Response response;
   JsonDocument reqBody;
   reqBody["page"] = page;
-  reqBody["per_page"] = BOOKS_PER_PAGE + 1;
+  reqBody["per_page"] = BookFusionSearchResult::MAX_BOOKS;
   reqBody["sort"] = "added_at-desc";
-  String bodyStr;
-  serializeJson(reqBody, bodyStr);
-
-  const int httpCode = http.POST(bodyStr);
+  const int httpCode = response.request(url, &reqBody);
   LOG_DBG("BFS", "searchBooks page=%d response: %d", page, httpCode);
 
   if (httpCode < 0) {
-    http.end();
     return NETWORK_ERROR;
   }
   if (httpCode == 401) {
-    http.end();
     return AUTH_FAILED;
   }
   if (httpCode != 200) {
-    http.end();
     return SERVER_ERROR;
   }
 
@@ -288,10 +255,8 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   filter[0]["format"] = true;
   filter[0]["authors"][0]["name"] = true;
 
-  BlockingStream blockingStream(secureClient);
   JsonDocument doc;
-  const auto parseErr = deserializeJson(doc, blockingStream, DeserializationOption::Filter(filter));
-  http.end();
+  const auto parseErr = deserializeJson(doc, response, DeserializationOption::Filter(filter));
 
   if (parseErr != DeserializationError::Ok) {
     LOG_ERR("BFS", "searchBooks JSON parse error: %s", parseErr.c_str());
@@ -304,15 +269,17 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   }
 
   JsonArray arr = doc.as<JsonArray>();
+  // The server offsets by per_page. Never discard a lookahead item.
+  // For an exact multiple, keep the last full page when the next is empty.
+  if (page > 1 && arr.size() == 0) {
+    out.hasMore = false;
+    return NOT_FOUND;
+  }
   out.count = 0;
-  out.currentPage = page;
-  out.hasMore = false;
+  out.hasMore = arr.size() >= BookFusionSearchResult::MAX_BOOKS;
 
   for (JsonObject book : arr) {
-    if (out.count >= BOOKS_PER_PAGE) {
-      out.hasMore = true;
-      break;
-    }
+    if (out.count >= BookFusionSearchResult::MAX_BOOKS) break;
 
     BookFusionBook& b = out.books[out.count];
     b.id = book["id"] | static_cast<uint32_t>(0);
@@ -341,50 +308,36 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   return OK;
 }
 
-BookFusionSyncClient::Error BookFusionSyncClient::getDownloadUrl(uint32_t bookId, char* outUrl, size_t maxLen) {
+BookFusionSyncClient::Error BookFusionSyncClient::getDownloadUrl(uint32_t bookId, std::string& outUrl) {
   if (!BF_TOKEN_STORE.hasToken()) return NO_TOKEN;
 
   char url[128];
   snprintf(url, sizeof(url), "%s/api/user/books/%lu/download", BASE_URL, static_cast<unsigned long>(bookId));
 
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  // HTTP/1.0: server closes connection after body so ArduinoJson can stream-parse
-  // via secureClient.connected() without buffering the full pre-signed S3 URL in
-  // a String (which can be 2000+ chars and causes heap OOM on fragmented heaps).
-  http.useHTTP10(true);
-  http.begin(secureClient, url);
-  addAuthHeaders(http);
-  http.addHeader("Content-Type", "application/json");
-
-  const int httpCode = http.POST("{}");
+  Response response;
+  JsonDocument body;
+  body.to<JsonObject>();
+  const int httpCode = response.request(url, &body);
   LOG_DBG("BFS", "getDownloadUrl book=%lu response: %d", static_cast<unsigned long>(bookId), httpCode);
 
   if (httpCode < 0) {
-    http.end();
     return NETWORK_ERROR;
   }
   if (httpCode == 401) {
-    http.end();
     return AUTH_FAILED;
   }
   if (httpCode == 403 || httpCode == 404) {
-    http.end();
     return NOT_FOUND;
   }
   if (httpCode != 200) {
-    http.end();
     return SERVER_ERROR;
   }
 
   JsonDocument filter;
   filter["url"] = true;
 
-  BlockingStream blockingStream(secureClient);
   JsonDocument doc;
-  const auto parseErr = deserializeJson(doc, blockingStream, DeserializationOption::Filter(filter));
-  http.end();
+  const auto parseErr = deserializeJson(doc, response, DeserializationOption::Filter(filter));
 
   if (parseErr != DeserializationError::Ok) {
     LOG_ERR("BFS", "getDownloadUrl JSON parse error: %s", parseErr.c_str());
@@ -397,7 +350,8 @@ BookFusionSyncClient::Error BookFusionSyncClient::getDownloadUrl(uint32_t bookId
     return JSON_ERROR;
   }
 
-  strlcpy(outUrl, dlUrl, maxLen);
+  if (strncmp(dlUrl, "https://", 8) != 0) return JSON_ERROR;
+  outUrl = dlUrl;
   LOG_DBG("BFS", "getDownloadUrl: ok");
   return OK;
 }

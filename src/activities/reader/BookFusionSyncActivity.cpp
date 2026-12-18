@@ -70,13 +70,13 @@ void BookFusionSyncActivity::onWifiSelectionComplete(const bool success) {
 }
 
 void BookFusionSyncActivity::performSync() {
+  localPosition = crossPointToBf(epub, {currentSpineIndex, currentPage, totalPagesInSpine});
   const auto result = BookFusionSyncClient::getProgress(bookId, remotePosition);
 
   if (result == BookFusionSyncClient::NOT_FOUND) {
     {
       RenderLock lock(*this);
       state = NO_REMOTE_PROGRESS;
-      hasRemoteProgress = false;
     }
     requestUpdate(true);
     return;
@@ -93,12 +93,7 @@ void BookFusionSyncActivity::performSync() {
   }
 
   // Convert remote BF position → CrossPoint
-  hasRemoteProgress = true;
   remoteCrossPoint = bfToCrossPoint(epub, remotePosition, currentSpineIndex, totalPagesInSpine);
-
-  // Compute local position in BF format for display
-  CrossPointPosition localPos = {currentSpineIndex, currentPage, totalPagesInSpine};
-  localPosition = crossPointToBf(epub, localPos);
 
   {
     RenderLock lock(*this);
@@ -117,10 +112,7 @@ void BookFusionSyncActivity::performUpload() {
   }
   requestUpdateAndWait();
 
-  CrossPointPosition localPos = {currentSpineIndex, currentPage, totalPagesInSpine};
-  const BookFusionPosition bf = crossPointToBf(epub, localPos);
-
-  const auto result = BookFusionSyncClient::setProgress(bookId, bf);
+  const auto result = BookFusionSyncClient::setProgress(bookId, localPosition);
 
   if (result != BookFusionSyncClient::OK) {
     wifiOff();

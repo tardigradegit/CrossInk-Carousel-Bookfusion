@@ -9,7 +9,7 @@
 /**
  * Browse and download books from the user's BookFusion library.
  *
- * Shows the user's library 20 books at a time (paginated).
+ * Shows the user's library eight books at a time (paginated).
  * Selecting a book fetches a pre-signed download URL, streams the EPUB
  * to the SD card, and writes a BookFusion sidecar via BookFusionBookIdStore
  * so that progress sync works immediately after download.
@@ -33,12 +33,10 @@ class BookFusionBrowserActivity final : public Activity {
   State state = WIFI_SELECTION;
   ButtonNavigator buttonNavigator;
 
-  BookFusionSearchResult searchResult;  // Current page of 20 books (~2.5 KB on heap)
+  BookFusionSearchResult searchResult;
   int selectedIndex = 0;
   int currentPage = 1;
 
-  // Large enough for pre-signed S3 URLs with safety margin (can be >2000 chars).
-  char downloadUrl[4096] = {};
   unsigned long lastProgressUpdateMs = 0;  // Throttle progress updates
   char downloadTitle[64] = {};
   size_t downloadProgress = 0;

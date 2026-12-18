@@ -13,9 +13,10 @@ jobs:
           submodules: true
       - run: cmake -S test -B build
       - run: |
-          cmake --build build -j 4 --target ReaderDrawerModelTest ProgressSyncTest PreparedProgressTest ClippingSyncTest
+          cmake --build build -j 4 --target BookFusionClientTest ReaderDrawerModelTest ProgressSyncTest PreparedProgressTest ClippingSyncTest
           cmake --build build -j 4 --target SyncFilesTest SyncIdsTest SyncParkedTest SyncPendingTest ProgressSlotsTest
       - run: |
+          build/progress_sync/BookFusionClientTest
           build/reader_drawer_model/ReaderDrawerModelTest
           build/progress_sync/ProgressSyncTest
           build/progress_sync/PreparedProgressTest

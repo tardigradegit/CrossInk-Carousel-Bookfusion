@@ -59,7 +59,6 @@ void BookFusionAuthActivity::requestCode() {
 
   strlcpy(deviceCode, resp.deviceCode, sizeof(deviceCode));
   strlcpy(userCode, resp.userCode, sizeof(userCode));
-  strlcpy(verificationUri, resp.verificationUri, sizeof(verificationUri));
   pollIntervalSec = resp.interval;
 
   const unsigned long now = millis();
@@ -218,7 +217,7 @@ void BookFusionAuthActivity::render(RenderLock&&) {
   const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
   const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
 
-  if (state == REQUESTING_CODE || state == CONNECTING) {
+  if (state == REQUESTING_CODE) {
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight - lineH) / 2, tr(STR_BF_WAITING));
     renderer.displayBuffer();
     return;

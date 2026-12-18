@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 /**
  * BookFusion reading position (EPUB).
@@ -21,7 +22,6 @@ struct BookFusionPosition {
 struct BookFusionDeviceCodeResponse {
   char deviceCode[256] = {};
   char userCode[16] = {};
-  char verificationUri[128] = {};
   int interval = 5;     // seconds between polls
   int expiresIn = 600;  // seconds until code expires
 };
@@ -38,13 +38,11 @@ struct BookFusionBook {
 
 /**
  * Paginated result from the book search endpoint.
- * Request one extra item (MAX_BOOKS + 1) to detect whether more pages exist.
  */
 struct BookFusionSearchResult {
-  static constexpr int MAX_BOOKS = 20;
+  static constexpr int MAX_BOOKS = 8;
   BookFusionBook books[MAX_BOOKS];
   int count = 0;
-  int currentPage = 0;
   bool hasMore = false;
 };
 
@@ -56,7 +54,7 @@ struct BookFusionSearchResult {
  *                                 Accept: application/json; api_version=10
  *
  * Authentication uses the OAuth 2.0 Device Code flow:
- *   1. requestDeviceCode() → display verificationUri + userCode to user
+ *   1. requestDeviceCode() → display the activation URL and userCode to user
  *   2. pollForToken() every interval seconds → returns OK + token when authorised
  *
  * Progress API:
@@ -89,7 +87,7 @@ class BookFusionSyncClient {
 
   // --- Library Browse & Download ---
   static Error searchBooks(int page, BookFusionSearchResult& out);
-  static Error getDownloadUrl(uint32_t bookId, char* outUrl, size_t maxLen);
+  static Error getDownloadUrl(uint32_t bookId, std::string& outUrl);
 
   static const char* errorString(Error error);
 

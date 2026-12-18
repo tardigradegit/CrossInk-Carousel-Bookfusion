@@ -37,12 +37,11 @@ class BookFusionSyncActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  bool preventAutoSleep() override { return state == CONNECTING || state == SYNCING || state == UPLOADING; }
+  bool preventAutoSleep() override { return state == SYNCING || state == UPLOADING; }
 
  private:
   enum State {
     WIFI_SELECTION,
-    CONNECTING,
     SYNCING,
     SHOWING_RESULT,
     UPLOADING,
@@ -70,7 +69,6 @@ class BookFusionSyncActivity final : public Activity {
   // Local progress in BF format (for display)
   BookFusionPosition localPosition;
 
-  bool hasRemoteProgress = false;
   int selectedOption = 0;  // 0 = Apply remote, 1 = Upload local
 
   void onWifiSelectionComplete(bool success);

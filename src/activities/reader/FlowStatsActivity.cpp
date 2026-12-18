@@ -50,19 +50,15 @@ FlowStatsActivity::FlowStatsActivity(GfxRenderer& renderer, MappedInputManager& 
 void FlowStatsActivity::buildNavList() {
   nav.clear();
   const auto& books = RECENT_BOOKS.getBooks();
-  for (const auto& b : books) {
-    const auto bookStats = BookReadingStats::load(statsCachePathFor(b.path));
-    if (bookStats.sessionCount > 0) {
-      nav.push_back({b.path, b.title, b.author, b.coverBmpPath});
-    }
-  }
   bool found = false;
-  for (size_t i = 0; i < nav.size(); ++i) {
-    if (!initialBookPath.empty() && nav[i].path == initialBookPath) {
+  for (const auto& b : books) {
+    if (b.path == initialBookPath) {
       found = true;
-      currentIndex = static_cast<int>(i);
-      break;
+      currentIndex = static_cast<int>(nav.size());
+    } else if (BookReadingStats::load(statsCachePathFor(b.path)).sessionCount == 0) {
+      continue;
     }
+    nav.push_back({b.path, b.title, b.author, b.coverBmpPath});
   }
   if (!found) {
     // Author isn't passed via the constructor; if the initial book isn't in

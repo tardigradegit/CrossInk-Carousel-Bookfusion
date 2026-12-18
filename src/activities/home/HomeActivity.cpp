@@ -2219,10 +2219,10 @@ void HomeActivity::render(RenderLock&&) {
   const int coverIndex = SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW && !recentBooks.empty()
                              ? getHighlightedBookIndex()
                              : selectorIndex;
-  GUI.drawRecentBookCover(renderer, Rect{safe.x, homeTop, safe.width, homeCoverTileHeight}, recentBooks, coverIndex,
-                          coverRendered, coverBufferStored, bufferRestored,
-                          std::bind(&HomeActivity::storeCoverBuffer, this),
-                          hasAnyBookStats(currentBookStats) ? &currentBookStats : nullptr, currentBookProgressPercent);
+  GUI.drawRecentBookCover(
+      renderer, Rect{safe.x, homeTop, safe.width, homeCoverTileHeight}, recentBooks, coverIndex, coverRendered,
+      coverBufferStored, bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this),
+      hasAnyBookStats(currentBookStats) ? &currentBookStats : nullptr, currentBookProgressPercent, &globalStats);
 
   const int menuStartY = homeTop + homeCoverTileHeight + metrics.homeMenuTopOffset;
   const int menuEndY = safe.y + safe.height;

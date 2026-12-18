@@ -15,9 +15,7 @@
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 
-#include "BookFusionBookIdStore.h"
 #include "BookFusionSyncActivity.h"
-#include "BookFusionTokenStore.h"
 #if CROSSINK_SCALABLE_FONTS
 #include <HalScalableFont.h>
 #endif
@@ -4668,25 +4666,23 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
       break;
     }
     case EpubReaderMenuAction::BOOKFUSION_SYNC: {
-      if (BF_TOKEN_STORE.hasToken() && BookFusionBookIdStore::loadBookId(epub->getPath().c_str()) != 0) {
-        pauseReadingPaceTimer("bookfusion");
-        const int page = section ? section->currentPage : nextPageNumber;
-        const int total = section ? section->pageCount : cachedChapterTotalPageCount;
-        startActivityForResult(
-            std::make_unique<BookFusionSyncActivity>(renderer, mappedInput, epub, epub->getPath(), currentSpineIndex,
-                                                     page, total),
-            [this](const ActivityResult& result) {
-              resumeReadingPaceTimer("bookfusion_return");
-              const auto* pos = std::get_if<BookFusionPageResult>(&result.data);
-              if (!result.isCancelled && pos && pos->spineIndex >= 0 && pos->spineIndex < epub->getSpineItemsCount()) {
-                RenderLock lock(*this);
-                currentSpineIndex = pos->spineIndex;
-                nextPageNumber = pos->page;
-                section.reset();
-              }
-              requestUpdate();
-            });
-      }
+      pauseReadingPaceTimer("bookfusion");
+      const int page = section ? section->currentPage : nextPageNumber;
+      const int total = section ? section->pageCount : cachedChapterTotalPageCount;
+      startActivityForResult(
+          std::make_unique<BookFusionSyncActivity>(renderer, mappedInput, epub, epub->getPath(), currentSpineIndex,
+                                                   page, total),
+          [this](const ActivityResult& result) {
+            resumeReadingPaceTimer("bookfusion_return");
+            const auto* pos = std::get_if<BookFusionPageResult>(&result.data);
+            if (!result.isCancelled && pos && pos->spineIndex >= 0 && pos->spineIndex < epub->getSpineItemsCount()) {
+              RenderLock lock(*this);
+              currentSpineIndex = pos->spineIndex;
+              nextPageNumber = pos->page;
+              section.reset();
+            }
+            requestUpdate();
+          });
       break;
     }
     case EpubReaderMenuAction::SYNC: {

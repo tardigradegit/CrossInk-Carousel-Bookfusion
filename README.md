@@ -34,7 +34,7 @@ See [Reading Stats Sync](docs/reading-stats-sync.md) for bulk sync, server compa
 
 **Missing the BookFusion Sync action?** Check that your account is linked and you opened the original download. The device looks up the BookFusion ID by file path. Renaming or moving an EPUB breaks that association. A sideloaded copy still has the usual CrossPoint sync options.
 
-The inherited BookFusion client skips TLS certificate verification. Use a trusted network and keep SD card backups private. They contain the saved account token.
+BookFusion API requests use the device certificate bundle. Keep SD card backups private because they contain the saved account token.
 
 ## Browse by cover
 

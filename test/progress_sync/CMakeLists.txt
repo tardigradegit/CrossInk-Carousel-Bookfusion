@@ -22,3 +22,10 @@ target_include_directories(PreparedProgressTest PRIVATE ${REPO_ROOT}/test/clippi
   ${REPO_ROOT}/src ${REPO_ROOT}/lib/KOReaderSync ${REPO_ROOT}/lib/uzlib/src)
 target_link_libraries(PreparedProgressTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(PreparedProgressTest)
+
+add_executable(BookFusionClientTest BookFusionClientTest.cpp
+  ${REPO_ROOT}/lib/BookFusionSync/BookFusionSyncClient.cpp)
+target_include_directories(BookFusionClientTest PRIVATE bookfusion_stubs
+  ${REPO_ROOT}/lib/BookFusionSync ${REPO_ROOT}/test/clipping_sync/stubs)
+target_link_libraries(BookFusionClientTest PRIVATE crosspoint_test_common GTest::gtest_main ArduinoJson)
+gtest_discover_tests(BookFusionClientTest)

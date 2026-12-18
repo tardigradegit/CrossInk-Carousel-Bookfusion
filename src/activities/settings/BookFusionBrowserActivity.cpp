@@ -6,6 +6,7 @@
 #include <Logging.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -70,6 +71,15 @@ void BookFusionBrowserActivity::loadPage(int page) {
 
   const auto err = BookFusionSyncClient::searchBooks(page, searchResult);
 
+  if (page > 1 && err == BookFusionSyncClient::NOT_FOUND) {
+    {
+      RenderLock lock(*this);
+      state = BROWSING;
+      selectedIndex = std::max(0, searchResult.count - 1);
+    }
+    requestUpdate();
+    return;
+  }
   if (err != BookFusionSyncClient::OK) {
     {
       RenderLock lock(*this);
@@ -111,7 +121,8 @@ void BookFusionBrowserActivity::startDownload(int bookIndex) {
   requestUpdateAndWait();
 
   // Fetch the pre-signed download URL from BookFusion.
-  const auto urlErr = BookFusionSyncClient::getDownloadUrl(book.id, downloadUrl, sizeof(downloadUrl));
+  std::string downloadUrl;
+  const auto urlErr = BookFusionSyncClient::getDownloadUrl(book.id, downloadUrl);
   if (urlErr != BookFusionSyncClient::OK) {
     {
       RenderLock lock(*this);
