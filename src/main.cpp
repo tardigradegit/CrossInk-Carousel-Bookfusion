@@ -1622,6 +1622,7 @@ void setup() {
   pluginevents::refreshSubscriptions();
   Storage.installDateTimeCallback(&SETTINGS.clockUtcOffsetQ);
   APP_STATE.loadFromFile();
+  BF_TOKEN_STORE.loadFromFile();
 #ifdef SIMULATOR
   prepareSimulatorSmokeState();
 #endif
@@ -1640,7 +1641,6 @@ void setup() {
   } else if (snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::KOREADER_SYNC) ||
              snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::KOREADER_AUTH) ||
              snapshotTarget == static_cast<uint32_t>(NetworkBootTarget::FILE_TRANSFER)) {
-    BF_TOKEN_STORE.loadFromFile();
     KOREADER_STORE.loadFromFile();
   }
   UITheme::getInstance().reload();

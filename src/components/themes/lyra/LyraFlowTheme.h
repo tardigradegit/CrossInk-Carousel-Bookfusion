@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "components/themes/lyra/LyraTheme.h"
+#include "components/themes/lyra/LyraCarouselTheme.h"
 
 class GfxRenderer;
 
@@ -47,7 +47,7 @@ constexpr ThemeMetrics values = [] {
 }();
 }  // namespace LyraFlowMetrics
 
-class LyraFlowTheme : public LyraTheme {
+class LyraFlowTheme : public LyraCarouselTheme {
  public:
   void drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std::vector<RecentBook>& recentBooks,
                            int selectorIndex, bool& coverRendered, bool& coverBufferStored, bool& bufferRestored,

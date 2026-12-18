@@ -1069,6 +1069,15 @@ bool CrossPointSettings::loadFromFile() {
       {
         std::lock_guard<std::mutex> storeLock(storeMutex);
         resaveRequested = false;
+        // The 1.4.2 fork stored different theme IDs in the legacy settings file.
+        // The carousel size key distinguishes it from ordinary CrossPoint exports.
+        if (migrateToCurrentPath && !doc["flowCarouselSize"].isNull()) {
+          switch (doc["uiTheme"] | -1) {
+            case 3: doc["uiTheme"] = static_cast<int>(LYRA_FLOW); break;
+            case 4: doc["uiTheme"] = static_cast<int>(ROUNDEDRAFF); break;
+            case 6: doc["uiTheme"] = static_cast<int>(LYRA_CAROUSEL); break;
+          }
+        }
         result = fromJson(doc.as<JsonVariantConst>(), migrateToCurrentPath);
         resave = resaveRequested;
         resaveRequested = false;

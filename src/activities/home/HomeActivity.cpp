@@ -824,7 +824,9 @@ void HomeActivity::onEnter() {
       coverGridUi ? CoverGridHomeUi::MAX_BOOKS
                   : std::min(kMaxCachedBooks, std::max(metrics.homeRecentBooksCount, HOME_BOOK_SWAP_RECENT_COUNT));
   RECENT_BOOKS.ensureLoaded();
-  loadRecentBooks(recentBooksToLoad);
+  const bool compactFlow = SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW &&
+                           SETTINGS.flowCarouselSize == CrossPointSettings::CAROUSEL_3;
+  loadRecentBooks(compactFlow ? 3 : recentBooksToLoad);
   gridHasContinueReading = !recentBooks.empty();
 
   const auto selectInitialBook = [this, &metrics](const std::string& path) {
@@ -1654,7 +1656,7 @@ void HomeActivity::loop() {
   }
 
   const bool isCarousel =
-      static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::LYRA_CAROUSEL;
+      SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW || SETTINGS.uiTheme == CrossPointSettings::LYRA_CAROUSEL;
   const bool carouselTouchOnly = isCarousel && mappedInput.hasTouchHardware();
   const int previousHighlightedBookIdx = getHighlightedBookIndex();
   const int visibleBookCount = getVisibleRecentBookCount();
@@ -1962,6 +1964,10 @@ void HomeActivity::loop() {
   }
 
   if (getHighlightedBookIndex() != previousHighlightedBookIdx) {
+    if (SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW) {
+      RenderLock lock(*this);
+      invalidateCoverCache();
+    }
     updateHighlightedBookContext();
   }
 
@@ -2210,7 +2216,10 @@ void HomeActivity::render(RenderLock&&) {
   coverRectW = safe.width;
   coverRectH = homeCoverTileHeight;
 
-  GUI.drawRecentBookCover(renderer, Rect{safe.x, homeTop, safe.width, homeCoverTileHeight}, recentBooks, selectorIndex,
+  const int coverIndex = SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW && !recentBooks.empty()
+                             ? getHighlightedBookIndex()
+                             : selectorIndex;
+  GUI.drawRecentBookCover(renderer, Rect{safe.x, homeTop, safe.width, homeCoverTileHeight}, recentBooks, coverIndex,
                           coverRendered, coverBufferStored, bufferRestored,
                           std::bind(&HomeActivity::storeCoverBuffer, this),
                           hasAnyBookStats(currentBookStats) ? &currentBookStats : nullptr, currentBookProgressPercent);
@@ -2220,7 +2229,7 @@ void HomeActivity::render(RenderLock&&) {
   const int menuHeight = std::max(0, menuEndY - menuStartY);
 
   const bool isCarouselTheme =
-      static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::LYRA_CAROUSEL;
+      SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW || SETTINGS.uiTheme == CrossPointSettings::LYRA_CAROUSEL;
   const int menuSelectedIndex = isCarouselTheme && mappedInput.hasTouchHardware()
                                     ? carouselMenuTouchDownIndex
                                     : selectorIndex - getHomeMenuSelectionOffset(recentBooks);
@@ -2299,7 +2308,7 @@ void HomeActivity::onContinueReading() {
   if (recentBooks.empty()) return;
 
   const bool isCarousel =
-      static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::LYRA_CAROUSEL;
+      SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW || SETTINGS.uiTheme == CrossPointSettings::LYRA_CAROUSEL;
   const int bookIndex = isCarousel ? getHighlightedBookIndex() : 0;
   if (bookIndex >= 0 && bookIndex < static_cast<int>(recentBooks.size())) {
     onSelectBook(recentBooks[bookIndex].path);

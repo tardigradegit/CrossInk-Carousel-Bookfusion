@@ -324,7 +324,6 @@ class GfxRenderer {
   void drawIconInverted(const uint8_t bitmap[], int x, int y, int width, int height) const;
   // monochromeMask draws nonwhite pixels as black without changing the active
   // grayscale session; white pixels remain transparent.
-  void drawPerspectiveBitmap(const Bitmap& bitmap, int x, int y, int w, int hL, int hR) const;
   bool drawBitmap(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX = 0, float cropY = 0,
                   bool monochromeMask = false) const;
   bool drawBitmap1Bit(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight) const;

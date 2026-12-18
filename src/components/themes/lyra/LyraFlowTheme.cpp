@@ -142,7 +142,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   // `coverBufferStored` whenever the user scrolls within the carousel; menu
   // navigation (Left/Right) leaves them set so this branch is taken and
   // input feels responsive.
-  if (!coverRendered) {
+  if (!coverRendered || !bufferRestored) {
   // --- Side covers (perspective-projected, drawn outside-in so the center
   //     can land cleanly on top of any near-book overlap) ---
   auto drawStackedCover = [&](int idx, bool isLeft, bool isFar) {

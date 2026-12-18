@@ -27,6 +27,22 @@ jobs:
       - uses: ./.github/actions/setup-platformio
         with:
           cache-scope: default
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            .pio/build/default
+          key: x4-build-${{ hashFiles('platformio.ini') }}-${{ github.sha }}
+          restore-keys: x4-build-${{ hashFiles('platformio.ini') }}-
       - run: pio run -e default -j 4
         env:
           SCONSFLAGS: -k
+      - uses: actions/cache/save@v5
+        if: failure()
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            .pio/build/default
+          key: x4-build-${{ hashFiles('platformio.ini') }}-${{ github.sha }}

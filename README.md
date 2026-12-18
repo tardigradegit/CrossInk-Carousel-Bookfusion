@@ -1,3 +1,23 @@
+# CrossInk Carousel with BookFusion · Xteink X4
+
+This branch brings the original X4 fork forward to [CrossInk 2.0.0](https://github.com/uxjulia/CrossInk/releases/tag/v2.0.0).
+Back up the SD card, including the hidden `/.crosspoint` directory, before testing.
+The documentation below this section is upstream's. Upstream installer links install standard CrossInk.
+
+## Using both sync services
+
+* In **Settings → System → Sync Server**, select CrossPoint and sign in. Under **What to Sync**, choose whether to include stats and clippings. Use **Sync Book** in the reader or **Sync Books** in File Transfer. See [sync options and conflict handling](docs/reading-stats-sync.md).
+* In **Settings → System → BookFusion Sync**, link your account. Browse the library there or in **File Transfer**. For a downloaded EPUB with its BookFusion ID, open the reader's Location tab and choose **BookFusion Sync** to compare progress and upload or apply a position.
+* The two actions are independent. Check the position before uploading to the other service. The firmware does not copy data directly between accounts.
+
+## Cover browsing
+
+* Select **Flow** under Display and choose 3 or 5 covers under **Carousel Size**. Use Left and Right to browse, Up or Down to switch rows, and Confirm to open. Open Reading Stats from Flow Home for the browsable book view. The reader keeps CrossInk's detailed stats and editing tools.
+* Set Recent Books View to Grid and sort the Library by Recently Read. In the Books folder on X4, hold Back for one second to switch between list and grid. Folders and non-EPUB files remain selectable by name.
+* The first import of the old fork's settings remaps its theme numbers. If you have already used newer CrossInk firmware, its existing crossink-settings.json takes precedence. Re-select Flow if needed.
+
+---
+
 > **This is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader)** with a focus on improved fonts and minimal reading stats.
 
 ### Supported Devices
