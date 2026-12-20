@@ -170,6 +170,13 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
   logSerial.end();
 #endif
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // The Plus normally cuts its own power, including on USB.
+  freeink::metalioplus::powerOff();
+  freeink::metalioplus::powerOff();
+  setCpuFrequencyMhz(LOW_POWER_FREQ);
+  freeink::metalioplus::waitForPowerKeyThenRestart();
+#endif
 #if !SOC_PM_SUPPORT_EXT1_WAKEUP
   // Release every configured battery latch. BoardConfig owns the pin mapping;
   // the collision guard prevents a stale/mismatched profile from driving a

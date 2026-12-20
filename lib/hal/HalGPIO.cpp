@@ -420,7 +420,12 @@ bool HalGPIO::isUsbConnected() const {
   if (BoardConfig::ACTIVE.usbDetect >= 0) {
     return digitalRead(BoardConfig::ACTIVE.usbDetect) == HIGH;
   }
-#if FREEINK_MCU_S3
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  static const BatteryMonitor battery;
+  bool known = false;
+  const bool present = battery.isExternalPowerPresent(&known);
+  return known ? present : battery.isCharging();
+#elif FREEINK_MCU_S3
 #if !FREEINK_DEVICE_PICCO
   // Native-USB host traffic is cheap to sample; charging is the fallback for
   // power-only adapters on boards without input-rail telemetry.
@@ -463,6 +468,9 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
   const auto wakeupCause = esp_sleep_get_wakeup_cause();
   const auto resetReason = esp_reset_reason();
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (resetReason == ESP_RST_POWERON) return WakeupReason::PowerButton;
+#endif
   const bool usbConnected = isUsbConnected();
 
   if (resetReason == ESP_RST_DEEPSLEEP &&

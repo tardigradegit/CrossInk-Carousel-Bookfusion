@@ -23,7 +23,7 @@ runs:
         path: |
           ~/.platformio/packages
           ~/.platformio/platforms
-        key: ${{ runner.os }}-platformio-py3.14-core6.1.19-penv-v2-${{ inputs.cache-scope }}-${{ hashFiles('platformio.ini', 'platformio.local.example.ini') }}
+        key: ${{ runner.os }}-platformio-py3.14-core6.2.1-penv-v2-${{ inputs.cache-scope }}-${{ hashFiles('platformio.ini', 'platformio.local.example.ini') }}
 
     - name: Install PlatformIO Core
       shell: bash
@@ -31,6 +31,6 @@ runs:
         # The ESP platform uses this penv for its second pass. Use the same
         # pinned core for the first pass so SCons cannot change mid-build.
         uv venv --python "$pythonLocation/bin/python" "$HOME/.platformio/penv"
-        uv pip install --python "$HOME/.platformio/penv/bin/python" "pioarduino==6.1.19"
+        uv pip install --python "$HOME/.platformio/penv/bin/python" "pioarduino==6.2.1"
         echo "$HOME/.platformio/penv/bin" >> "$GITHUB_PATH"
         "$HOME/.platformio/penv/bin/pio" --version
