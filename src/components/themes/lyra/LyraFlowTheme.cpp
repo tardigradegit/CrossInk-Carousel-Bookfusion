@@ -15,6 +15,7 @@
 #include "RecentBooksStore.h"
 #include "activities/reader/BookReadingStats.h"
 #include "activities/reader/GlobalReadingStats.h"
+#include "components/TouchRegistry.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -88,7 +89,6 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
     return;
   }
 
-  if (coverRendered && bufferRestored) return;
   const auto& layout = (SETTINGS.flowCarouselSize == CrossPointSettings::CAROUSEL_5) ? LAYOUT_5 : LAYOUT_3;
   const int centerCoverWidth = layout.centerW;
   const int centerCoverHeight = layout.centerH;
@@ -108,6 +108,23 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   const int curIdx = std::clamp(selectorIndex, 0, count - 1);
   const bool hasAuthorLine = !recentBooks[curIdx].author.empty();
   const int centerY = rect.y + kCoverTopOffset;
+
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Register the same slots on a cache hit. Overlaps resolve to the last
+  // target registered, in the same back-to-front order as the artwork.
+  auto& touch = TouchRegistry::getInstance();
+  const int sideY = centerY + centerCoverHeight / 2 - sideInnerHeight / 2;
+  const auto addSide = [&](int x, int delta) {
+    touch.add(Rect{x, sideY, sideCoverWidth, sideInnerHeight}, (curIdx + count + delta) % count, TouchRegistry::Cover);
+  };
+  if (count >= 5) addSide(sideXLeftFar, -2);
+  if (count >= 4) addSide(pageWidth - sideXRightEdgeFar - sideCoverWidth, 2);
+  if (count >= 2) addSide(sideXLeftNear, -1);
+  if (count >= 3) addSide(pageWidth - sideXRightEdgeNear - sideCoverWidth, 1);
+  touch.add(Rect{centerX - centerCoverWidth / 2, centerY, centerCoverWidth, centerCoverHeight}, curIdx,
+            TouchRegistry::Cover);
+#endif
+  if (coverRendered && bufferRestored) return;
 
   auto drawStackedCover = [&](int idx, bool isLeft, bool isFar) {
     const int hL = isLeft ? sideInnerHeight : sideOuterHeight;

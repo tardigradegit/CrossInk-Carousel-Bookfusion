@@ -1776,6 +1776,11 @@ void HomeActivity::loop() {
       if (bookCount > 0 &&
           (activate ? mappedInput.wasCoverTapped(bookIndex) : mappedInput.wasCoverTouchedDown(bookIndex))) {
         bookIndex = std::clamp(bookIndex, 0, bookCount - 1);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+        // A side cover can move under the finger between press and release.
+        if (activate && SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW && carouselCoverTouchDownIndex >= 0)
+          bookIndex = carouselCoverTouchDownIndex;
+#endif
         const int previousSelectorIndex = selectorIndex;
         const bool wasSelectedAtTouchStart = !activate && inCarouselRow && previousSelectorIndex == bookIndex;
         const bool shouldActivateBook =

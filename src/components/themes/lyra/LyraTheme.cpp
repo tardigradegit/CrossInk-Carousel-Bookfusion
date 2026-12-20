@@ -625,6 +625,27 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
 }
 
 void LyraTheme::drawEmptyRecents(const GfxRenderer& renderer, const Rect rect) const {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (rect.width >= 580 && rect.height >= 600 && renderer.getScreenHeight() >= 1100) {
+    const int cx = rect.x + rect.width / 2;
+    const int top = rect.y + (rect.height - 470) / 2;
+    // An empty shelf mirrors the overlapping covers shown after the first book.
+    for (const int offset : {-128, 128, 0}) {
+      const int w = offset ? 154 : 220;
+      const int h = offset ? 232 : 324;
+      const int x = cx + offset - w / 2;
+      const int y = top + (324 - h) / 2;
+      renderer.fillRoundedRect(x, y, w, h, 10, Color::White);
+      renderer.drawRoundedRect(x, y, w, h, 2, 10, true);
+      renderer.drawLine(x + 18, y + 2, x + 18, y + h - 3, 2, true);
+    }
+    renderer.fillRect(cx + 42, top, 32, 90, true);
+    for (int i = 0; i < 16; ++i) renderer.fillRect(cx + 57 - i, top + 74 + i, 2 + 2 * i, 1, false);
+    renderer.drawCenteredText(UI_12_FONT_ID, top + 375, tr(STR_NO_RECENT_BOOKS), true, EpdFontFamily::BOLD);
+    renderer.drawCenteredText(UI_10_FONT_ID, top + 424, tr(STR_FLOW_OPEN_FIRST_BOOK));
+    return;
+  }
+#endif
   constexpr int padding = 48;
   renderer.drawText(UI_12_FONT_ID, rect.x + padding,
                     rect.y + rect.height / 2 - renderer.getLineHeight(UI_12_FONT_ID) - 2, tr(STR_NO_OPEN_BOOK), true,

@@ -90,6 +90,24 @@ struct MenuLayoutMetrics {
   int labelY;
 };
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+// Keep the grid clear of the 660px artwork tile and the status header.
+Rect plusMenuArea(const GfxRenderer& renderer) {
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int top = safe.y + 720;
+  return Rect{safe.x + 28, top, safe.width - 56, safe.y + safe.height - top - 12};
+}
+
+Rect plusMenuButton(const Rect& area, int count, int index) {
+  const int row = index / 2;
+  const int pitch = std::min(144, area.height / ((count + 1) / 2));
+  const int width = area.width / 2 - 8;
+  const int x = index % 2 ? area.x + area.width - width : area.x;
+  const int y = area.y + (area.height - pitch * ((count + 1) / 2)) / 2 + row * pitch;
+  return Rect{x, y + 7, index == count - 1 && count % 2 ? area.width : width, pitch - 14};
+}
+#endif
+
 MenuLayoutMetrics computeMenuLayout(const GfxRenderer& renderer, int buttonCount) {
   const int tileH = kMenuIconPad + kMenuIconSize + kMenuIconPad;
   const int labelLineHeight = renderer.getLineHeight(kMenuLabelFontId);
@@ -607,6 +625,30 @@ void LyraCarouselTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int but
                                        const std::function<const char*(int index)>& buttonLabel,
                                        const std::function<UIIcon(int index)>& rowIcon) const {
   if (buttonCount <= 0) return;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  const Rect area = plusMenuArea(renderer);
+  if (area.height >= 400 && area.width >= 520 && buttonCount <= 8) {
+    for (int i = 0; i < buttonCount; ++i) {
+      const Rect box = plusMenuButton(area, buttonCount, i);
+      TouchRegistry::getInstance().add(box, i, TouchRegistry::Item);
+      renderer.drawRoundedRect(box.x, box.y, box.width, box.height, i == selectedIndex ? 4 : 2, 14, true);
+      const int mid = box.y + box.height / 2;
+      if (rowIcon) {
+        const auto icon = rowIcon(i);
+        if (icon == UIIcon::BookmarkIcon) {
+          drawMenuBookmarkIcon(renderer, box.x + 18, mid - 16, false);
+        } else if (const auto* bmp = iconForName(icon, kMenuIconSize)) {
+          drawLucideIcon(renderer, *bmp, box.x + 18, mid - 16);
+        }
+      }
+      if (buttonLabel) {
+        const auto text = renderer.truncatedText(UI_10_FONT_ID, buttonLabel(i), box.width - 80);
+        renderer.drawText(UI_10_FONT_ID, box.x + 64, mid - renderer.getLineHeight(UI_10_FONT_ID) / 2, text.c_str());
+      }
+    }
+    return;
+  }
+#endif
   // Rect is retained by the BaseTheme interface; this carousel menu anchors to the screen bottom.
 
   const MenuLayoutMetrics metrics = computeMenuLayout(renderer, buttonCount);
@@ -663,6 +705,10 @@ void LyraCarouselTheme::registerButtonMenuTouchTargets(const GfxRenderer& render
 
 Rect LyraCarouselTheme::buttonMenuTouchRect(const GfxRenderer& renderer, const int buttonCount) {
   if (buttonCount <= 0) return Rect{0, 0, 0, 0};
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  const Rect area = plusMenuArea(renderer);
+  if (area.height >= 400 && area.width >= 520 && buttonCount <= 8) return area;
+#endif
   const MenuLayoutMetrics metrics = computeMenuLayout(renderer, buttonCount);
   return Rect{metrics.x, metrics.labelY, metrics.width, metrics.rowY + metrics.tileH - metrics.labelY};
 }
