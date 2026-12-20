@@ -22,7 +22,12 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback, void*, s
 #include "OtaUpdater.h"
 #include "esp_http_client.h"
 #include "esp_ota_ops.h"
-#include "mbedtls/sha256.h"
+#if __has_include(<mbedtls/sha256.h>)
+#include <mbedtls/sha256.h>
+#else
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#include <mbedtls/private/sha256.h>
+#endif
 #include "network/HttpDownloader.h"
 #include "network/WifiPowerSaveGuard.h"
 

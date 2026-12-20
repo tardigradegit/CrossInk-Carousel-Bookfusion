@@ -13,7 +13,12 @@
 #elif defined(SIMULATOR)
 #include <openssl/sha.h>
 #else
+#if __has_include(<mbedtls/sha256.h>)
 #include <mbedtls/sha256.h>
+#else
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#include <mbedtls/private/sha256.h>
+#endif
 #endif
 
 bool clippingSyncIdentity(const uint32_t timestamp, const std::string& text, char (&id)[17]) {

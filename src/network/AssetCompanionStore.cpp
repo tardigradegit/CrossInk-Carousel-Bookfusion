@@ -6,7 +6,12 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <TransferWriteCheckpoint.h>
+#if __has_include(<mbedtls/sha256.h>)
 #include <mbedtls/sha256.h>
+#else
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#include <mbedtls/private/sha256.h>
+#endif
 
 #include <cstdio>
 #include <cstring>

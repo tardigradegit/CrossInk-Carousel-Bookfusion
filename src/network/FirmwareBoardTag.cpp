@@ -7,7 +7,9 @@
 // The board name derives from the FREEINK_DEVICE_* build flags so every
 // environment (and any fork built from this source) is tagged automatically.
 // X3/X4 share one ESP32-C3 compatibility binary and one tag.
-#if FREEINK_DEVICE_X4PRO
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#define CROSSINK_BOARD_NAME "metalio_eink4_plus"
+#elif FREEINK_DEVICE_X4PRO
 #define CROSSINK_BOARD_NAME "x4pro"
 #elif FREEINK_DEVICE_X4CLASSIC
 #define CROSSINK_BOARD_NAME "x4c"
