@@ -1,8 +1,8 @@
 # CrossInk Carousel · BookFusion Edition
 
-Firmware for the **Xteink X4** based on [CrossInk 2.0.0](https://github.com/uxjulia/CrossInk/releases/tag/v2.0.0). Browse covers in the Flow carousel, download books from BookFusion, and use CrossPoint Sync for reading progress, stats, and clippings.
+Firmware for the **Metalio E-INK4 Plus** based on [CrossInk 2.0.0](https://github.com/uxjulia/CrossInk/releases/tag/v2.0.0). Browse covers in the Flow carousel, download books from BookFusion, and use CrossPoint Sync for reading progress, stats, and clippings.
 
-**Testing branch.** Back up your SD card, including the hidden `/.crosspoint` folder, before trying a build. This port targets the original X4. Hardware testing is still needed. The standard CrossInk installer installs upstream firmware and will replace the custom features.
+**Testing branch.** Back up your SD card, including the hidden `/.crosspoint` folder, before trying a build. Use this test image only on the Metalio E-INK4 Plus (ESP32-S31). The regular E-INK4 and Xteink readers require different firmware. Hardware testing is still needed. The standard CrossInk installer installs upstream firmware and will replace the custom features.
 
 ## Which sync button should I use?
 
@@ -14,7 +14,7 @@ Firmware for the **Xteink X4** based on [CrossInk 2.0.0](https://github.com/uxju
 | Browse and download BookFusion titles | File Transfer → **BookFusion** after linking |
 | Compare a downloaded EPUB with BookFusion | Reader menu → **BookFusion Sync**, beside **Sync Book** |
 
-The accounts work independently. For example, if you read ahead in the BookFusion app, choose **BookFusion Sync → Apply remote progress** on the X4. Check the page, then use **Sync Book** to share that position with CrossPoint Sync. Each service has its own copy of your progress.
+The accounts work independently. For example, if you read ahead in the BookFusion app, choose **BookFusion Sync → Apply remote progress** on the Metalio Plus. Check the page, then use **Sync Book** to share that position with CrossPoint Sync. Each service has its own copy of your progress.
 
 ### Set up CrossPoint Sync
 
@@ -32,7 +32,7 @@ See [Reading Stats Sync](docs/reading-stats-sync.md) for bulk sync, server compa
 3. Open **File Transfer → BookFusion**, choose a title, and wait for the download to finish. Downloads go to the root of the SD card.
 4. Open the downloaded EPUB and choose **BookFusion Sync**. Check the local and remote progress before choosing **Apply remote progress** or **Upload local progress**.
 
-On the X4, opening BookFusion from File Transfer briefly restarts the reader in network mode to free memory for the secure connection. Back on the first page returns to Home or the open book. If the library fails to load from Settings, choose **Retry** to try network mode. A certificate error means the reader could not verify the server. Check that your Wi-Fi allows time synchronization.
+On the Metalio Plus, opening BookFusion from File Transfer briefly restarts the reader in network mode to free memory for the secure connection. Back on the first page returns to Home or the open book. If the library fails to load from Settings, choose **Retry** to try network mode. A certificate error means the reader could not verify the server. Check that your Wi-Fi allows time synchronization.
 
 **Library opens but a download fails?** Select the book again to request a fresh link. If the reader shows an HTTP code, record it. For an SD card error, check that the card is writable and has room for the whole book alongside any existing copy. The reader replaces the old copy only after the transfer finishes.
 
@@ -52,22 +52,29 @@ BookFusion API requests use the device certificate bundle. Keep SD card backups 
 
 Upgrading from 1.4.2? When importing the old fork's `settings.json`, the firmware translates the theme numbers for Flow, RoundedRaff, and Lyra Carousel. An existing `crossink-settings.json` takes priority. If you already tried standard CrossInk, you may need to select Flow again.
 
-## Get the X4 firmware
+## Get the Metalio Plus firmware
 
 Check [this fork's releases](https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion/releases) for published versions. A branch build can be newer than the latest release. The updater checks this fork's releases. It does not install branch commits.
 
-To download a test build, open [GitHub Actions](https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion/actions), select a successful **X4 and CrossPoint Sync** run for this branch, and look under **Artifacts** for **CrossInk-X4-BookFusion**. Extract the ZIP before copying the firmware.
+To download a test build, open [GitHub Actions](https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion/actions), select a successful **Metalio Plus and CrossPoint Sync** run for this branch, and look under **Artifacts** for **CrossInk-Metalio-Plus-BookFusion**. Extract the ZIP before copying the firmware.
 
 To build the testing branch with Git and Python in a fresh virtual environment, run these commands from a short local path. Linux is the environment used for [the branch checks](https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion/actions/workflows/fork-check.yml).
 
 ```sh
-git clone --recurse-submodules --branch update/crossink-2 https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion.git
+git clone --recurse-submodules --branch update/metalio-plus https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion.git
 cd CrossInk-Carousel-Bookfusion
-python -m pip install pioarduino==6.1.19
-pio run -e default
+python -m pip install pioarduino==6.2.1
+pio run -e metalio_eink4_plus
 ```
 
-The X4 build produces `.pio/build/default/firmware-x3-x4.bin`. On a reader with SD updates, copy that file to the card and select **Settings → System → SD Card Firmware Update**. Keep the reader powered on until it finishes. See the [installation guide](docs/installation.md#sd-card-firmware-update) for details. Keep a known working image available for rollback.
+The build produces `.pio/build/metalio_eink4_plus/firmware.bin`. This is an application image. Never write it at flash address zero.
+
+- If the reader already runs CrossPoint for the Plus with the matching partition layout and offers an SD firmware update, select this file in the updater. Stop if it rejects the image.
+- For a USB install, open [CrossPoint Install](https://crosspointreader.com/install) in desktop Chrome or Edge. Choose **Metalio E-INK4 Plus** and **Custom Firmware**. Check the model before selecting the file. The USB installer may replace the bootloader, partition table, and settings. Keep the original firmware and an SD backup for recovery.
+- After installation, press Power and check the screen, touch, page keys, frontlight, sleep and wake before testing Wi-Fi and sync with a spare book.
+
+The S31 platform, EPDiy driver selection, TinyUSB configuration and partition layout follow [CrossPoint's Plus port](https://github.com/crosspoint-reader/crosspoint-reader/pull/4277). The build uses [FreeInk SDK](https://github.com/Free-Ink/freeink-sdk/blob/3b5b9b60ec6ef086498862cbbd8784c8eeda6c80/docs/metalio-eink4-plus-support.md) for the panel and peripherals.
+
 
 ## Project and credits
 

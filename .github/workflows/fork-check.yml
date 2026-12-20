@@ -48,6 +48,8 @@ jobs:
       - run: pio run -e metalio_eink4_plus -j 4
         env:
           SCONSFLAGS: -k
+      - name: Check S31 application and Plus partition layout
+        run: python3 scripts/check_metalio_plus.py .pio/build/metalio_eink4_plus/firmware.bin .pio/build/metalio_eink4_plus/partitions.bin
       - uses: actions/upload-artifact@v4
         with:
           name: CrossInk-Metalio-Plus-BookFusion

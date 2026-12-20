@@ -176,7 +176,7 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
   freeink::metalioplus::powerOff();
   setCpuFrequencyMhz(LOW_POWER_FREQ);
   freeink::metalioplus::waitForPowerKeyThenRestart();
-#endif
+#else
 #if !SOC_PM_SUPPORT_EXT1_WAKEUP
   // Release every configured battery latch. BoardConfig owns the pin mapping;
   // the collision guard prevents a stale/mismatched profile from driving a
@@ -221,6 +221,7 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
   freeink::PowerManager::armPowerButtonWakeup();
   gpio_deep_sleep_hold_en();
   esp_deep_sleep_start();
+#endif
 }
 
 #if FREEINK_DEVICE_PICCO

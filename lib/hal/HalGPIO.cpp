@@ -422,9 +422,19 @@ bool HalGPIO::isUsbConnected() const {
   }
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   static const BatteryMonitor battery;
-  bool known = false;
-  const bool present = battery.isExternalPowerPresent(&known);
-  return known ? present : battery.isCharging();
+  // Avoid querying the shared I2C bus on every pass of the input loop.
+  static bool sampled = false;
+  static unsigned long lastSampleMs = 0;
+  static bool connected = false;
+  const auto now = millis();
+  if (!sampled || now - lastSampleMs >= 500) {
+    bool known = false;
+    const bool present = battery.isExternalPowerPresent(&known);
+    connected = known ? present : battery.isCharging();
+    lastSampleMs = now;
+    sampled = true;
+  }
+  return connected;
 #elif FREEINK_MCU_S3
 #if !FREEINK_DEVICE_PICCO
   // Native-USB host traffic is cheap to sample; charging is the fallback for
