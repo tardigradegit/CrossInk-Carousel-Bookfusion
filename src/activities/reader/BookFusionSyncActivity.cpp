@@ -287,7 +287,8 @@ void BookFusionSyncActivity::render(RenderLock&&) {
 
 void BookFusionSyncActivity::loop() {
   if (state == NO_TOKEN || state == NOT_A_BF_BOOK || state == SYNC_FAILED || state == UPLOAD_COMPLETE) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    int x, y;
+    if (mappedInput.wasScreenTapped(x, y) || mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       ActivityResult result;
       result.isCancelled = true;
       setResult(std::move(result));

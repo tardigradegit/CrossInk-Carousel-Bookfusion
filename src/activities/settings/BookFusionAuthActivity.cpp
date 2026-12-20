@@ -168,7 +168,8 @@ void BookFusionAuthActivity::onExit() {
 
 void BookFusionAuthActivity::loop() {
   if (state == SUCCESS || state == EXPIRED || state == DENIED || state == FAILED) {
-    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+    int x, y;
+    if (mappedInput.wasScreenTapped(x, y) ||
         mappedInput.wasPressed(MappedInputManager::Button::Back) ||
         mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       finish();

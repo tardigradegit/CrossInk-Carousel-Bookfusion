@@ -278,7 +278,8 @@ void BookFusionBrowserActivity::loop() {
   }
 
   if (state == DOWNLOAD_COMPLETE) {
-    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+    int x, y;
+    if (mappedInput.wasScreenTapped(x, y) ||
         mappedInput.wasReleased(MappedInputManager::Button::Back) ||
         mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       {

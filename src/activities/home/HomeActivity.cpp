@@ -808,6 +808,10 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 }
 
 void HomeActivity::onEnter() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Drive the entire panel when replacing a grayscale book page or splash.
+  initialRefreshMode = HalDisplay::FULL_REFRESH;
+#endif
   {
     RenderLock lock(*this);
     filenameFontSystem.ensureLoaded(renderer);

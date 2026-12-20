@@ -116,6 +116,12 @@ void HalPowerManager::setPowerSaving(bool enabled) {
     enabled = false;
   }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // EpdiyDriver keeps the panel powered for 1000 ms after the last pass.
+  // Input can predate a slow render by seconds. Delay downclocking from
+  // completion of the last job, leaving the timer time for I2C shutdown.
+  if (enabled && !isLowPower && static_cast<uint32_t>(millis() - lastUnlockMs) < 2000) enabled = false;
+#endif
   const bool locked = lockCount > 0;
 
   if (!locked && enabled && !isLowPower) {
@@ -401,5 +407,8 @@ HalPowerManager::Lock::Lock() {
 HalPowerManager::Lock::~Lock() {
   xSemaphoreTake(powerManager.modeMutex, portMAX_DELAY);
   --powerManager.lockCount;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (!powerManager.lockCount) powerManager.lastUnlockMs = millis();
+#endif
   xSemaphoreGive(powerManager.modeMutex);
 }

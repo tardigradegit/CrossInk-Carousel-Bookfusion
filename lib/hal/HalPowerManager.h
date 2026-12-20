@@ -42,6 +42,9 @@ class HalPowerManager {
   uint16_t getPiccoBatteryPercentage() const;
 #endif
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  uint32_t lastUnlockMs = 0;  // Guarded by modeMutex.
+#endif
   uint32_t lockCount = 0;                 // Overlapping jobs keep full speed until the last lock ends.
   SemaphoreHandle_t modeMutex = nullptr;  // Protect access to lockCount and CPU mode
 
