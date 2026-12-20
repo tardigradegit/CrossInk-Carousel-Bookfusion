@@ -10,8 +10,8 @@ class GfxRenderer;
 namespace LyraCarouselMetrics {
 constexpr ThemeMetrics makeValues() {
   ThemeMetrics v = LyraMetrics::values;
-  v.listRowHeight = 35;
-  v.menuRowHeight = 64;
+  v.listRowHeight = uiDimension(35, 60);
+  v.menuRowHeight = uiDimension(64, 76);
   v.menuSpacing = 8;
   v.homeTopPadding = 28;
   v.homeCoverHeight = 600;

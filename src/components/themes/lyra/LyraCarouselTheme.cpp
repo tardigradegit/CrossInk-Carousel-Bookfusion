@@ -633,17 +633,24 @@ void LyraCarouselTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int but
       TouchRegistry::getInstance().add(box, i, TouchRegistry::Item);
       renderer.drawRoundedRect(box.x, box.y, box.width, box.height, i == selectedIndex ? 4 : 2, 14, true);
       const int mid = box.y + box.height / 2;
-      if (rowIcon) {
+      const int center = box.x + box.width / 2;
+      const int line = renderer.getLineHeight(UI_10_FONT_ID);
+      const bool showIcon = rowIcon && box.height >= line + kMenuIconSize + 16;
+      const int labelY = mid - line / 2 + (showIcon ? (kMenuIconSize + 6) / 2 : 0);
+      if (showIcon) {
+        const int iconX = center - kMenuIconSize / 2;
+        const int iconY = labelY - kMenuIconSize - 6;
         const auto icon = rowIcon(i);
         if (icon == UIIcon::BookmarkIcon) {
-          drawMenuBookmarkIcon(renderer, box.x + 18, mid - 16, false);
+          drawMenuBookmarkIcon(renderer, iconX, iconY, false);
         } else if (const auto* bmp = iconForName(icon, kMenuIconSize)) {
-          drawLucideIcon(renderer, *bmp, box.x + 18, mid - 16);
+          drawLucideIcon(renderer, *bmp, iconX, iconY);
         }
       }
       if (buttonLabel) {
-        const auto text = renderer.truncatedText(UI_10_FONT_ID, buttonLabel(i), box.width - 80);
-        renderer.drawText(UI_10_FONT_ID, box.x + 64, mid - renderer.getLineHeight(UI_10_FONT_ID) / 2, text.c_str());
+        const auto text = renderer.truncatedText(UI_10_FONT_ID, buttonLabel(i), box.width - 20);
+        const int textX = center - renderer.getTextWidth(UI_10_FONT_ID, text.c_str()) / 2;
+        renderer.drawText(UI_10_FONT_ID, textX, labelY, text.c_str());
       }
     }
     return;

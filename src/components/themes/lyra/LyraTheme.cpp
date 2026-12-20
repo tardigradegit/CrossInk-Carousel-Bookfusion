@@ -354,7 +354,7 @@ void LyraTheme::drawListWithMetrics(const GfxRenderer& renderer, Rect rect, int 
       // Draw subtitle
       std::string subtitleText = rowSubtitle(i);
       auto subtitle = renderer.truncatedText(SMALL_FONT_ID, subtitleText.c_str(), rowTextWidth);
-      renderer.drawText(SMALL_FONT_ID, textX, itemY + 30, subtitle.c_str(), foreground);
+      renderer.drawText(SMALL_FONT_ID, textX, itemY + uiDimension(30, 49), subtitle.c_str(), foreground);
     }
 
     // Draw value

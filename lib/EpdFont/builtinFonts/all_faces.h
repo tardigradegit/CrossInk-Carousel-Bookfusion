@@ -40,8 +40,16 @@
 #endif
 
 // UI fonts - no emoji or PHM variants.
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <inter_10_bold.h>
+#include <inter_10_regular.h>
+#include <inter_12_bold.h>
+#include <inter_12_regular.h>
+#include <inter_8_regular.h>
+#else
 #include <builtinFonts/inter_10_bold.h>
 #include <builtinFonts/inter_10_regular.h>
 #include <builtinFonts/inter_12_bold.h>
 #include <builtinFonts/inter_12_regular.h>
 #include <builtinFonts/inter_8_regular.h>
+#endif

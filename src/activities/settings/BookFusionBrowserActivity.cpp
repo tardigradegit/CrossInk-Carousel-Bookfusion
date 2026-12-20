@@ -385,7 +385,7 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
   }
 
   if (state == DOWNLOAD_COMPLETE) {
-    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - 15, tr(STR_BF_DOWNLOAD_COMPLETE), true,
+    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - renderer.getLineHeight(UI_10_FONT_ID), tr(STR_BF_DOWNLOAD_COMPLETE), true,
                               EpdFontFamily::BOLD);
     const int maxWidth = pageWidth - 40;
     auto title = renderer.truncatedText(UI_10_FONT_ID, downloadTitle, maxWidth);

@@ -4,6 +4,8 @@ Firmware for the **Metalio E-INK4 Plus** based on [CrossInk 2.0.0](https://githu
 
 **Testing branch.** Back up your SD card, including the hidden `/.crosspoint` folder, before trying a build. Use this test image only on the Metalio E-INK4 Plus (ESP32-S31). The regular E-INK4 and Xteink readers require different firmware. Hardware testing is still needed. The standard CrossInk installer installs upstream firmware and will replace the custom features.
 
+The Plus uses larger UI fonts. Choose **Settings → Display → UI Scale → Large** for bigger text in supported menus. Book font size remains independent.
+
 ## Finding the carousel
 
 A quote on Home means the Minimal theme has no recent book. On the Plus in portrait, tap **Settings → Display → UI Theme → Flow** for the carousel. In Minimal you can also swipe down for Settings, up for Menu, or right for Browse (Library if swapped). Opening a book adds it to your recent books. Flow shows labeled shortcuts underneath the carousel in portrait. Tap a side cover to bring it to the center, then tap the center book to read.
@@ -71,7 +73,7 @@ To build the testing branch with Git and Python in a fresh virtual environment, 
 ```sh
 git clone --recurse-submodules --branch update/metalio-plus https://github.com/tardigradegit/CrossInk-Carousel-Bookfusion.git
 cd CrossInk-Carousel-Bookfusion
-python -m pip install pioarduino==6.2.1
+python -m pip install pioarduino==6.2.1 freetype-py==2.5.1 fonttools==4.62.1
 pio run -e metalio_eink4_plus
 ```
 

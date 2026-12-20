@@ -45,6 +45,7 @@ jobs:
             .pio/build/metalio_eink4_plus
           key: plus-build-${{ hashFiles('platformio.ini') }}-${{ github.sha }}
           restore-keys: plus-build-${{ hashFiles('platformio.ini') }}-
+      - run: uv pip install --python "$HOME/.platformio/penv/bin/python" freetype-py==2.5.1 fonttools==4.62.1
       - run: pio run -e metalio_eink4_plus -j 4
         env:
           SCONSFLAGS: -k

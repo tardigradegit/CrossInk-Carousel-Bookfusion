@@ -181,6 +181,15 @@ enum UIIcon {
   Plugins
 };
 
+// Larger Inter faces on Plus need matching spacing for both drawing and hit testing.
+constexpr int uiDimension(int standard, int plus) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  return plus;
+#else
+  return standard;
+#endif
+}
+
 // Default theme implementation (Classic Theme)
 // Additional themes can inherit from this and override methods as needed
 
@@ -189,13 +198,13 @@ constexpr ThemeMetrics values = {.batteryWidth = StatusBarMetrics::batteryWidth,
                                  .batteryHeight = StatusBarMetrics::batteryHeight,
                                  .topPadding = 5,
                                  .batteryBarHeight = 45,
-                                 .headerHeight = 70,
+                                 .headerHeight = uiDimension(70, 104),
                                  .verticalSpacing = 10,
                                  .previewPadding = 12,
                                  .previewHeightPercent = 30,
                                  .contentSidePadding = 20,
-                                 .listRowHeight = 30,
-                                 .listWithSubtitleRowHeight = 50,
+                                 .listRowHeight = uiDimension(30, 60),
+                                 .listWithSubtitleRowHeight = uiDimension(50, 94),
                                  .listRowGap = 0,
                                  .listRowRadius = 0,
                                  .listInset = 0,
@@ -209,10 +218,10 @@ constexpr ThemeMetrics values = {.batteryWidth = StatusBarMetrics::batteryWidth,
                                  .headerTitleAlign = 1,
                                  .headerBatterySide = 0,
                                  .headerBatteryDetached = true,
-                                 .menuRowHeight = 45,
+                                 .menuRowHeight = uiDimension(45, 76),
                                  .menuSpacing = 8,
                                  .tabSpacing = 10,
-                                 .tabBarHeight = 50,
+                                 .tabBarHeight = uiDimension(50, 66),
                                  .tabBarAppearance = ThemeTabBarAppearance::Pill,
                                  .scrollBarWidth = 4,
                                  .scrollBarRightOffset = 5,
