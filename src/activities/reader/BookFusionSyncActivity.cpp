@@ -12,6 +12,7 @@
 #include "BookFusionTokenStore.h"
 #include "MappedInputManager.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "components/TouchRegistry.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -226,7 +227,12 @@ void BookFusionSyncActivity::render(RenderLock&&) {
     renderer.drawText(UI_10_FONT_ID, 20, 320, localPageStr);
 
     const int optionY = 350;
-    const int optionHeight = 30;
+    const int optionHeight = mappedInput.hasTouch() ? 72 : 30;
+    if (mappedInput.hasTouch()) {
+      for (int i = 0; i < 2; ++i)
+        TouchRegistry::getInstance().add(Rect{0, optionY - 2 + i * optionHeight, pageWidth, optionHeight}, i,
+                                         TouchRegistry::Item);
+    }
 
     if (selectedOption == 0) {
       renderer.fillRect(0, optionY - 2, pageWidth - 1, optionHeight);
@@ -247,6 +253,12 @@ void BookFusionSyncActivity::render(RenderLock&&) {
   if (state == NO_REMOTE_PROGRESS) {
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) - 20, tr(STR_NO_REMOTE_MSG), true, EpdFontFamily::BOLD);
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) + 10, tr(STR_UPLOAD_PROMPT));
+    if (mappedInput.hasTouch()) {
+      const Rect upload{pageWidth / 2 - 110, pageHeight / 2 + 60, 220, 68};
+      renderer.drawRoundedRect(upload.x, upload.y, upload.width, upload.height, 2, 10, true);
+      renderer.drawCenteredText(UI_10_FONT_ID, upload.y + 20, tr(STR_UPLOAD));
+      TouchRegistry::getInstance().add(upload, 1, TouchRegistry::Item);
+    }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_UPLOAD), "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer();
@@ -292,7 +304,10 @@ void BookFusionSyncActivity::loop() {
       requestUpdate();
     }
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    int tapped = -1;
+    const bool tappedOption = mappedInput.wasItemTapped(tapped) && (tapped == 0 || tapped == 1);
+    if (tappedOption) selectedOption = tapped;
+    if (tappedOption || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (selectedOption == 0) {
         setResult(BookFusionPageResult{remoteCrossPoint.spineIndex, remoteCrossPoint.pageNumber});
         finish();
@@ -311,7 +326,9 @@ void BookFusionSyncActivity::loop() {
   }
 
   if (state == NO_REMOTE_PROGRESS) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    int tapped = -1;
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
+        (mappedInput.wasItemTapped(tapped) && tapped == 1)) {
       performUpload();
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {

@@ -42,6 +42,11 @@
 #include "components/themes/minimal/MinimalTheme.h"
 #include "components/TouchRegistry.h"
 #include "fontIds.h"
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <BookFusionTokenStore.h>
+#include "activities/settings/BookFusionSettingsActivity.h"
+#include "activities/settings/KOReaderSettingsActivity.h"
+#endif
 
 namespace {
 constexpr uint32_t CAROUSEL_CACHE_MAGIC = 0x43434152;  // "CCAR"
@@ -63,6 +68,10 @@ enum class HomeMenuAction {
   ReadingStats,
   Bookmarks,
   FileTransfer,
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  BookFusion,
+  CrossPointSync,
+#endif
   Settings,
 };
 
@@ -73,7 +82,11 @@ struct HomeMenuEntry {
 };
 
 struct HomeMenuEntries {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  static constexpr int kCapacity = 10;
+#else
   static constexpr int kCapacity = 8;
+#endif
   std::array<HomeMenuEntry, kCapacity> entries{};
   int count = 0;
 
@@ -221,10 +234,24 @@ const char* savedItemsLabel(bool hasBookmarks, bool hasClippings) {
   return tr(STR_BOOKMARKS);
 }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+bool showSyncShortcuts() {
+  return SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW || SETTINGS.uiTheme == CrossPointSettings::LYRA_CAROUSEL;
+}
+
+void appendSyncShortcuts(HomeMenuEntries& items) {
+  items.push({tr(STR_BF_BROWSE_LIBRARY), Book, HomeMenuAction::BookFusion});
+  items.push({"CrossPoint Sync", BookCheck, HomeMenuAction::CrossPointSync});
+}
+#endif
+
 void appendHomeMenuItems(HomeMenuEntries& items, bool hasPlugins, bool hasReadingStats, bool hasBookmarks,
                          bool hasClippings) {
   items.push({tr(STR_BROWSE_FILES), Folder, HomeMenuAction::BrowseFiles});
   items.push({tr(STR_LIBRARY), Library, HomeMenuAction::Library});
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (showSyncShortcuts()) appendSyncShortcuts(items);
+#endif
 
   if (hasPlugins) {
     items.push({tr(STR_PLUGINS), UIIcon::Plugins, HomeMenuAction::Plugins});
@@ -264,6 +291,9 @@ HomeMenuEntries buildMinimalMenuItems(bool hasPlugins, bool hasReadingStats, boo
     items.push({tr(STR_READING_STATS), Chart, HomeMenuAction::ReadingStats});
   }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  appendSyncShortcuts(items);
+#endif
   items.push({tr(STR_FILE_TRANSFER), Transfer, HomeMenuAction::FileTransfer});
   return items;
 }
@@ -500,6 +530,9 @@ int HomeActivity::getMenuItemCount() const {
   if (coverGridUi) return static_cast<int>(recentBooks.size()) + (4 + hasPlugins);
   const auto& metrics = UITheme::getInstance().getMetrics();
   int count = 4;  // File Browser, Library, File transfer, Settings
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (showSyncShortcuts()) count += 2;
+#endif
   if (!metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
     count += getVisibleRecentBookCount();
   } else if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
@@ -1407,6 +1440,46 @@ void HomeActivity::loop() {
     return;
   }
 
+  auto activateHomeMenuAction = [this](const HomeMenuAction action) {
+    switch (action) {
+      case HomeMenuAction::BrowseFiles:
+        onFileBrowserOpen();
+        break;
+      case HomeMenuAction::ContinueReading:
+        onContinueReading();
+        break;
+      case HomeMenuAction::Library:
+        onLibraryOpen();
+        break;
+      case HomeMenuAction::Plugins:
+        onPluginsOpen();
+        break;
+      case HomeMenuAction::ReadingStats:
+        onReadingStatsOpen();
+        break;
+      case HomeMenuAction::Bookmarks:
+        onSavedItemsOpen();
+        break;
+      case HomeMenuAction::FileTransfer:
+        onFileTransferOpen();
+        break;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+      case HomeMenuAction::BookFusion:
+        if (BF_TOKEN_STORE.hasToken() && activityManager.restartToBookFusion(false)) return;
+        startActivityForResult(std::make_unique<BookFusionSettingsActivity>(renderer, mappedInput),
+                               [this](const ActivityResult&) { requestUpdate(); });
+        break;
+      case HomeMenuAction::CrossPointSync:
+        startActivityForResult(std::make_unique<KOReaderSettingsActivity>(renderer, mappedInput),
+                               [this](const ActivityResult&) { requestUpdate(); });
+        break;
+#endif
+      case HomeMenuAction::Settings:
+        onSettingsOpen();
+        break;
+    }
+  };
+
   if (usesMinimalHomeInteraction()) {
     const int pressedFrontButton = mappedInput.getPressedFrontButton();
     const int releasedFrontButton = mappedInput.getReleasedFrontButton();
@@ -1443,31 +1516,7 @@ void HomeActivity::loop() {
         minimalMenuIndex = menuCount - 1;
       }
 
-      auto activateMinimalMenuAction = [this, &menuItems]() {
-        switch (menuItems[minimalMenuIndex].action) {
-          case HomeMenuAction::BrowseFiles:
-            onFileBrowserOpen();
-            break;
-          case HomeMenuAction::Library:
-            onLibraryOpen();
-            break;
-          case HomeMenuAction::Plugins:
-            onPluginsOpen();
-            break;
-          case HomeMenuAction::ReadingStats:
-            onReadingStatsOpen();
-            break;
-          case HomeMenuAction::Bookmarks:
-            onSavedItemsOpen();
-            break;
-          case HomeMenuAction::FileTransfer:
-            onFileTransferOpen();
-            break;
-          case HomeMenuAction::ContinueReading:
-          case HomeMenuAction::Settings:
-            break;
-        }
-      };
+      auto activateMinimalMenuAction = [&] { activateHomeMenuAction(menuItems[minimalMenuIndex].action); };
 
       int touchedMenuIndex = -1;
       if (mappedInput.wasItemTouchedDown(touchedMenuIndex) && touchedMenuIndex >= 0 && touchedMenuIndex < menuCount) {
@@ -1683,35 +1732,6 @@ void HomeActivity::loop() {
     onContinueReading();
     return;
   }
-
-  auto activateHomeMenuAction = [this](const HomeMenuAction action) {
-    switch (action) {
-      case HomeMenuAction::BrowseFiles:
-        onFileBrowserOpen();
-        break;
-      case HomeMenuAction::ContinueReading:
-        onContinueReading();
-        break;
-      case HomeMenuAction::Library:
-        onLibraryOpen();
-        break;
-      case HomeMenuAction::Plugins:
-        onPluginsOpen();
-        break;
-      case HomeMenuAction::ReadingStats:
-        onReadingStatsOpen();
-        break;
-      case HomeMenuAction::Bookmarks:
-        onSavedItemsOpen();
-        break;
-      case HomeMenuAction::FileTransfer:
-        onFileTransferOpen();
-        break;
-      case HomeMenuAction::Settings:
-        onSettingsOpen();
-        break;
-    }
-  };
 
   auto activateSelectedHomeItem = [this, visibleBookCount, &activateHomeMenuAction]() {
     const auto& metrics = UITheme::getInstance().getMetrics();

@@ -8,6 +8,10 @@ Firmware for the **Metalio E-INK4 Plus** based on [CrossInk 2.0.0](https://githu
 
 A quote on Home means the Minimal theme has no recent book. On the Plus in portrait, tap **Settings → Display → UI Theme → Flow** for the carousel. In Minimal you can also swipe down for Settings, up for Menu, or right for Browse (Library if swapped). Opening a book adds it to your recent books. Flow shows labeled shortcuts underneath the carousel in portrait. Tap a side cover to bring it to the center, then tap the center book to read.
 
+## Sync shortcuts
+
+In Flow or Lyra Carousel, tap **BookFusion** to link your account or open your linked library. Tap **CrossPoint Sync** to set up your sync server and choose what to sync. Both shortcuts are also in Minimal’s **Menu**. To sync multiple books after setup, choose **File Transfer → Sync Books**.
+
 ## Which sync button should I use?
 
 | Goal | Where to go |

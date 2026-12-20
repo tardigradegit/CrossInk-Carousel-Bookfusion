@@ -19,6 +19,7 @@
 #include "SilentRestart.h"
 #include "activities/ActivityManager.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
@@ -254,9 +255,13 @@ void BookFusionBrowserActivity::loop() {
   }
 
   if (state == ERROR) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       leave();
-    } else if (retryLibrary && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    } else if (retryLibrary && (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || [&] {
+                 int x, y;
+                 return mappedInput.wasScreenTapped(x, y) && y > renderer.getScreenHeight() / 2;
+               }())) {
       if (!networkBoot && activityManager.restartToBookFusion(returnToReader)) return;
       {
         RenderLock lock(*this);
@@ -273,7 +278,8 @@ void BookFusionBrowserActivity::loop() {
   }
 
   if (state == DOWNLOAD_COMPLETE) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Back) ||
         mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       {
         RenderLock lock(*this);
@@ -287,7 +293,8 @@ void BookFusionBrowserActivity::loop() {
   if (state == BROWSING) {
     const int totalItems = searchResult.count + (searchResult.hasMore ? 1 : 0);
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       if (currentPage > 1) {
         loadPage(currentPage - 1);
       } else {
@@ -296,7 +303,10 @@ void BookFusionBrowserActivity::loop() {
       return;
     }
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    int tapped = -1;
+    const bool tappedRow = mappedInput.wasItemTapped(tapped) && tapped >= 0 && tapped < totalItems;
+    if (tappedRow) selectedIndex = tapped;
+    if (tappedRow || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (selectedIndex < searchResult.count) {
         startDownload(selectedIndex);
       } else if (searchResult.hasMore) {
@@ -334,7 +344,11 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
   const auto pageHeight = renderer.getScreenHeight();
   const auto& metrics = UITheme::getInstance().getMetrics();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_BF_BROWSE_LIBRARY));
+  const auto header = TouchHeaderBackButton::headerRect(renderer, mappedInput);
+  if (mappedInput.hasTouch())
+    TouchHeaderBackButton::draw(renderer, header, tr(STR_BF_BROWSE_LIBRARY), false);
+  else
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_BF_BROWSE_LIBRARY));
 
   if (state == WIFI_SELECTION || state == LOADING) {
     renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_LOADING));
@@ -346,6 +360,8 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
 
   if (state == ERROR) {
     renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, errorMsg, true, EpdFontFamily::BOLD);
+    if (mappedInput.hasTouch() && retryLibrary)
+      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + 60, tr(STR_TAP_TO_RETRY));
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), retryLibrary ? tr(STR_RETRY) : "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer();
@@ -382,7 +398,9 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
 
   // BROWSING state — draw paginated book list via UITheme.
   const int totalItems = searchResult.count + (searchResult.hasMore ? 1 : 0);
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int contentTop =
+      (mappedInput.hasTouch() ? header.y + header.height : metrics.topPadding + metrics.headerHeight) +
+      metrics.verticalSpacing;
   const int contentHeight = pageHeight - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
 
   GUI.drawList(

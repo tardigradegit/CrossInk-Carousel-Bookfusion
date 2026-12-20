@@ -12,6 +12,7 @@
 #include "BookFusionTokenStore.h"
 #include "MappedInputManager.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/QrUtils.h"
@@ -167,7 +168,8 @@ void BookFusionAuthActivity::onExit() {
 
 void BookFusionAuthActivity::loop() {
   if (state == SUCCESS || state == EXPIRED || state == DENIED || state == FAILED) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Back) ||
         mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       finish();
     }
@@ -175,7 +177,8 @@ void BookFusionAuthActivity::loop() {
   }
 
   if (state == WAITING_FOR_USER) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Back)) {
       finish();
       return;
     }
@@ -212,10 +215,16 @@ void BookFusionAuthActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_BF_AUTH));
+  const auto header = TouchHeaderBackButton::headerRect(renderer, mappedInput);
+  if (mappedInput.hasTouch())
+    TouchHeaderBackButton::draw(renderer, header, tr(STR_BF_AUTH), false);
+  else
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_BF_AUTH));
 
   const int lineH = renderer.getLineHeight(UI_10_FONT_ID);
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int contentTop =
+      (mappedInput.hasTouch() ? header.y + header.height : metrics.topPadding + metrics.headerHeight) +
+      metrics.verticalSpacing;
 
   if (state == REQUESTING_CODE) {
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight - lineH) / 2, tr(STR_BF_WAITING));

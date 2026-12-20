@@ -627,7 +627,7 @@ void LyraCarouselTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int but
   if (buttonCount <= 0) return;
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   const Rect area = plusMenuArea(renderer);
-  if (area.height >= 400 && area.width >= 520 && buttonCount <= 8) {
+  if (area.height >= 400 && area.width >= 520 && buttonCount <= 10) {
     for (int i = 0; i < buttonCount; ++i) {
       const Rect box = plusMenuButton(area, buttonCount, i);
       TouchRegistry::getInstance().add(box, i, TouchRegistry::Item);
@@ -707,7 +707,7 @@ Rect LyraCarouselTheme::buttonMenuTouchRect(const GfxRenderer& renderer, const i
   if (buttonCount <= 0) return Rect{0, 0, 0, 0};
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   const Rect area = plusMenuArea(renderer);
-  if (area.height >= 400 && area.width >= 520 && buttonCount <= 8) return area;
+  if (area.height >= 400 && area.width >= 520 && buttonCount <= 10) return area;
 #endif
   const MenuLayoutMetrics metrics = computeMenuLayout(renderer, buttonCount);
   return Rect{metrics.x, metrics.labelY, metrics.width, metrics.rowY + metrics.tileH - metrics.labelY};

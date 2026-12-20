@@ -7,6 +7,7 @@
 #include "BookFusionBrowserActivity.h"
 #include "BookFusionTokenStore.h"
 #include "MappedInputManager.h"
+#include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -28,8 +29,19 @@ void BookFusionSettingsActivity::onEnter() {
 void BookFusionSettingsActivity::onExit() { Activity::onExit(); }
 
 void BookFusionSettingsActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+      mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     finish();
+    return;
+  }
+
+  int tapped = -1;
+  if (mappedInput.wasItemTapped(tapped) && tapped >= 0 && tapped < MENU_ITEMS) {
+    // Don't unlink an account on an accidental first tap.
+    const bool confirm = tapped != UNLINK_INDEX || selectedIndex == UNLINK_INDEX;
+    selectedIndex = tapped;
+    if (confirm) handleSelection();
+    requestUpdate();
     return;
   }
 
@@ -71,9 +83,15 @@ void BookFusionSettingsActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_BF_SYNC));
+  const auto header = TouchHeaderBackButton::headerRect(renderer, mappedInput);
+  if (mappedInput.hasTouch())
+    TouchHeaderBackButton::draw(renderer, header, tr(STR_BF_SYNC), false);
+  else
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_BF_SYNC));
 
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int contentTop =
+      (mappedInput.hasTouch() ? header.y + header.height : metrics.topPadding + metrics.headerHeight) +
+      metrics.verticalSpacing;
   const int contentHeight = pageHeight - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing * 2;
 
   GUI.drawList(
