@@ -40,6 +40,7 @@
 #include "components/themes/dashboard/DashboardTheme.h"
 #include "components/themes/lyra/LyraCarouselTheme.h"
 #include "components/themes/minimal/MinimalTheme.h"
+#include "components/TouchRegistry.h"
 #include "fontIds.h"
 
 namespace {
@@ -2105,6 +2106,32 @@ void HomeActivity::render(RenderLock&&) {
     if (minimalHomeNavIndex >= homeNavCount) {
       minimalHomeNavIndex = homeNavCount - 1;
     }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    // Minimal normally relies on swipes. Use the Plus's extra portrait space
+    // for explicit targets, in activateMinimalHomeNav order.
+    if (isMinimalTheme() && mappedInput.hasTouch()) {
+      const char* actions[] = {tr(STR_MENU), SETTINGS.isLibraryFileBrowserSwapped() ? tr(STR_LIBRARY) : tr(STR_BROWSE_FILES),
+                               tr(STR_SETTINGS_TITLE), tr(STR_READ)};
+      const int top = homeTop + metrics.homeCoverTileHeight;
+      const int available = safe.y + safe.height - top;
+      const int pitch = std::min(92, available / homeNavCount);
+      const int width = std::min(420, safe.width - 32);
+      const int left = safe.x + (safe.width - width) / 2;
+      const int line = renderer.getLineHeight(UI_12_FONT_ID);
+      if (pitch >= line + 20 && width > 48) {
+        const int first = top + (available - pitch * homeNavCount) / 2;
+        for (int i = 0; i < homeNavCount; ++i) {
+          const int y = first + i * pitch + 6;
+          const int height = pitch - 12;
+          TouchRegistry::getInstance().add(Rect{left, y, width, height}, i, TouchRegistry::Item);
+          renderer.drawRoundedRect(left, y, width, height, i == minimalHomeNavIndex ? 3 : 1, 12, true);
+          const auto label = renderer.truncatedText(UI_12_FONT_ID, actions[i], width - 32);
+          const int x = left + (width - renderer.getTextWidth(UI_12_FONT_ID, label.c_str())) / 2;
+          renderer.drawText(UI_12_FONT_ID, x, y + (height - line) / 2, label.c_str());
+        }
+      }
+    }
+#endif
     if (showMinimalHomeButtonHints(mappedInput)) {
       MinimalTheme::setHomeButtonHintSelection(minimalHomeNavIndex);
       GUI.drawButtonHints(renderer, tr(STR_MENU),
