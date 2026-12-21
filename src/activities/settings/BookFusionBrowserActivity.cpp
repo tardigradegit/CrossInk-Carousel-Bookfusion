@@ -89,9 +89,10 @@ void BookFusionBrowserActivity::queuePage(int page, std::string term) {
     query = std::move(term);
     currentPage = scanPage = page;
     matchPages.clear();
+    scanning = false;
     state = LOADING;
   }
-  requestUpdate();
+  // The next loop draws the loading screen before starting HTTPS.
 }
 
 void BookFusionBrowserActivity::openSearch() {
@@ -111,13 +112,19 @@ void BookFusionBrowserActivity::openSearch() {
 }
 
 void BookFusionBrowserActivity::loadPage(int page) {
-  {
-    RenderLock lock(*this);
-    state = LOADING;
-    scanPage = page;
-    selectedIndex = 0;
+  // One static screen for the whole scan. Never refresh for every eight
+  // records, and finish drawing before the first TLS request starts.
+  if (!scanning) {
+    {
+      RenderLock lock(*this);
+      state = LOADING;
+      scanPage = page;
+      selectedIndex = 0;
+      scanning = !query.empty();
+      refreshResults = scanning;
+    }
+    requestUpdateAndWait();
   }
-  requestUpdate(true);
 
   // The X4 can lose its clock on power-off. Give SNTP time to set it
   // before the first verified HTTPS request. Never bypass verification.
@@ -139,6 +146,7 @@ void BookFusionBrowserActivity::loadPage(int page) {
     scanPage = page + 1;
     return;
   }
+  scanning = false;
   if (page > 1 && err == BookFusionSyncClient::NOT_FOUND) {
     {
       RenderLock lock(*this);
@@ -423,14 +431,13 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     if (query.empty()) {
       renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_LOADING));
     } else {
-      char pageLabel[64];
-      snprintf(pageLabel, sizeof(pageLabel), tr(STR_SYNC_PAGE_FORMAT), scanPage);
-      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - 60, tr(STR_SEARCH));
-      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, pageLabel);
+      const auto term = renderer.truncatedText(UI_10_FONT_ID, query.c_str(), pageWidth - 48);
+      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - 60, tr(STR_BF_SEARCHING));
+      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, term.c_str());
     }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    renderer.displayBuffer();
+    renderer.displayBuffer(query.empty() ? HalDisplay::FAST_REFRESH : HalDisplay::FULL_REFRESH);
     return;
   }
 
@@ -502,5 +509,6 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
                              selectedIndex > searchResult.count ? tr(STR_OPEN) : tr(STR_DOWNLOAD);
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  renderer.displayBuffer();
+  renderer.displayBuffer(refreshResults ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
+  refreshResults = false;
 }
