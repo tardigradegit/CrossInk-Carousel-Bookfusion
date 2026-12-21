@@ -20,8 +20,11 @@ struct FakeHttp {
   bool verified = false;
 };
 inline FakeHttp fake;
+inline void (*onRequest)(const char*, FakeHttp&) = nullptr;
+inline void (*onResponse)(const FakeHttp&) = nullptr;
 using esp_http_client_handle_t = FakeHttp*;
 inline FakeHttp* esp_http_client_init(esp_http_client_config_t* cfg) {
+  if (onRequest) onRequest(cfg->url, fake);
   fake.verified = cfg->crt_bundle_attach && cfg->disable_auto_redirect;
   fake.txSize = cfg->buffer_size_tx;
   fake.offset = 0;
@@ -52,4 +55,4 @@ inline int esp_http_client_read(FakeHttp* h, char* dst, int len) {
   h->offset += n;
   return n;
 }
-inline void esp_http_client_cleanup(FakeHttp*) {}
+inline void esp_http_client_cleanup(FakeHttp* h) { if (onResponse) onResponse(*h); }

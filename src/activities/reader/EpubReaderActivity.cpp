@@ -2728,7 +2728,7 @@ void EpubReaderActivity::closeWithBookFusion(std::function<void()> leaveReader) 
   pauseReadingPaceTimer("bookfusion_close");
   saveReadingProgress();
   startActivityForResult(std::make_unique<BookFusionSyncActivity>(
-      renderer, mappedInput, epub, epub->getPath(), currentSpineIndex, section->currentPage, section->pageCount, true),
+      renderer, mappedInput, epub, epub->getPath(), currentSpineIndex, section->currentPage, section->estimatedTotalPages(), true),
       [leaveReader](const ActivityResult&) { leaveReader(); });
 }
 
@@ -4685,7 +4685,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
     case EpubReaderMenuAction::BOOKFUSION_SYNC: {
       pauseReadingPaceTimer("bookfusion");
       const int page = section ? section->currentPage : nextPageNumber;
-      const int total = section ? section->pageCount : cachedChapterTotalPageCount;
+      const int total = section ? section->estimatedTotalPages() : cachedChapterTotalPageCount;
       startActivityForResult(
           std::make_unique<BookFusionSyncActivity>(renderer, mappedInput, epub, epub->getPath(), currentSpineIndex,
                                                    page, total),
@@ -4694,8 +4694,12 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
             const auto* pos = std::get_if<BookFusionPageResult>(&result.data);
             if (!result.isCancelled && pos && pos->spineIndex >= 0 && pos->spineIndex < epub->getSpineItemsCount()) {
               RenderLock lock(*this);
+              clearFootnotePreviewState();
               currentSpineIndex = pos->spineIndex;
-              nextPageNumber = pos->page;
+              pendingSpineProgress = pos->fraction;
+              pendingPercentJump = true;
+              pendingResolvedReferencePage.reset();
+              nextPageNumber = 0;
               section.reset();
             }
             requestUpdate();

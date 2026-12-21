@@ -5,7 +5,6 @@
 #include <string>
 
 #include "BookFusionSyncClient.h"
-#include "ProgressMapper.h"
 #include "activities/Activity.h"
 
 /**
@@ -69,7 +68,8 @@ class BookFusionSyncActivity final : public Activity {
 
   // Remote progress
   BookFusionPosition remotePosition;
-  CrossPointPosition remoteCrossPoint{};
+  int remoteSpine = 0;
+  float remoteFraction = 0;
 
   // Local progress in BF format (for display)
   BookFusionPosition localPosition;

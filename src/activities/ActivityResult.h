@@ -86,7 +86,7 @@ struct WordResult {
 
 struct BookFusionPageResult {
   int spineIndex;
-  int page;
+  float fraction;
 };
 
 struct ProgressSyncResult {

@@ -23,9 +23,12 @@ target_include_directories(PreparedProgressTest PRIVATE ${REPO_ROOT}/test/clippi
 target_link_libraries(PreparedProgressTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(PreparedProgressTest)
 
-add_executable(BookFusionClientTest BookFusionClientTest.cpp
+find_package(OpenSSL REQUIRED)
+add_executable(BookFusionClientTest BookFusionClientTest.cpp BookFusionUploadTest.cpp
+  ${REPO_ROOT}/src/network/BookFusionUpload.cpp
   ${REPO_ROOT}/lib/BookFusionSync/BookFusionSyncClient.cpp)
-target_include_directories(BookFusionClientTest PRIVATE bookfusion_stubs
+target_compile_options(BookFusionClientTest PRIVATE -Wno-deprecated-declarations)
+target_include_directories(BookFusionClientTest PRIVATE bookfusion_stubs ${REPO_ROOT}/test/asset_companion_store/stubs
   ${REPO_ROOT}/lib/BookFusionSync ${REPO_ROOT}/test/clipping_sync/stubs)
-target_link_libraries(BookFusionClientTest PRIVATE crosspoint_test_common GTest::gtest_main ArduinoJson)
+target_link_libraries(BookFusionClientTest PRIVATE OpenSSL::Crypto crosspoint_test_common GTest::gtest_main ArduinoJson)
 gtest_discover_tests(BookFusionClientTest)

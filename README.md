@@ -54,7 +54,7 @@ Page numbers may differ because devices lay out text differently. Compare percen
 Open the EPUB and choose **Reader menu → bookmark tab → BookFusion Sync**. If the file has no link, choose one of these actions.
 
 - **Link existing book** opens the BookFusion library. Search for the same edition, select it and confirm. This leaves the SD file in place. You can then compare positions.
-- **Upload EPUB to BookFusion** asks for confirmation before sending the file, title and author. First enter the [BookFusion Calibre integration key](https://docs.bookfusion.com/docs/Calibre/) for the same account in **Settings → System → BookFusion Sync → Calibre API key**. After upload, tap to select and confirm the new entry in your library. File uploads and reading positions use different identifiers, so check the edition before linking. If an upload is rejected, check for an existing copy before retrying.
+- **Upload EPUB to BookFusion** asks for confirmation before sending the file, title and author. First enter the [BookFusion Calibre integration key](https://www.bookfusion.com/calibre-api/v1/api-key) for the same account in **Settings → System → BookFusion Sync → Calibre API key**. After upload, tap to select and confirm the new entry in your library. File uploads and reading positions use different identifiers, so check the edition before linking. If an upload is rejected, check for an existing copy before retrying.
 
 ### Send progress when closing
 

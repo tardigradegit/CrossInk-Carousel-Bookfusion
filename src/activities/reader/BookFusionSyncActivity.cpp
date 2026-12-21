@@ -5,6 +5,7 @@
 #include <Logging.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <cstdio>
 
 #include "BookFusionBookIdStore.h"
@@ -29,26 +30,16 @@ void wifiOff() {
   delay(100);
 }
 
-// Convert a BookFusion position (0-100 percentage) to CrossPoint using the KOReader
-// percentage mapper. This avoids duplicating the spine-lookup logic.
-CrossPointPosition bfToCrossPoint(const std::shared_ptr<Epub>& epub, const BookFusionPosition& bf,
-                                  int currentSpineIndex, int totalPagesInCurrentSpine) {
-  KOReaderPosition koPos;
-  koPos.percentage = bf.percentage / 100.0f;
-  koPos.xpath = "";
-  return ProgressMapper::toCrossPoint(epub, koPos, currentSpineIndex, totalPagesInCurrentSpine);
-}
-
-// Convert CrossPoint position to BookFusion format.
-BookFusionPosition crossPointToBf(const std::shared_ptr<Epub>& epub, const CrossPointPosition& pos) {
-  const KOReaderPosition koPos = ProgressMapper::toKOReader(epub, pos);
-  const int spineCount = epub->getSpineItemsCount();
-
+// Use the fractional chapter position so a font/layout change on either
+// device does not force an estimated page number into the new chapter.
+BookFusionPosition crossPointToBf(const std::shared_ptr<Epub>& epub, int spine, int page, int total) {
+  const int count = epub->getSpineItemsCount();
+  if (spine < 0 || spine >= count || page < 0 || total <= 0 || page >= total) return {};
+  const float fraction = static_cast<float>(page) / total;
   BookFusionPosition bf;
-  bf.percentage = koPos.percentage * 100.0f;
-  bf.chapterIndex = pos.spineIndex;
-  const float intraSpine = (pos.totalPages > 0) ? static_cast<float>(pos.pageNumber) / pos.totalPages : 0.0f;
-  bf.pagePositionInBook = (spineCount > 0) ? (pos.spineIndex + intraSpine) / static_cast<float>(spineCount) : 0.0f;
+  bf.percentage = epub->calculateProgress(spine, fraction) * 100.0f;
+  bf.chapterIndex = spine;
+  bf.pagePositionInBook = (spine + fraction) / count;
   return bf;
 }
 }  // namespace
@@ -80,9 +71,28 @@ void BookFusionSyncActivity::onWifiSelectionComplete(const bool success) {
 
 void BookFusionSyncActivity::performSync() {
   if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
-  localPosition = crossPointToBf(epub, {currentSpineIndex, currentPage, totalPagesInSpine});
+  if (currentSpineIndex < 0 || currentSpineIndex >= epub->getSpineItemsCount() ||
+      currentPage < 0 || currentPage >= totalPagesInSpine) {
+    state = SYNC_FAILED;
+    statusMessage = tr(STR_BF_OPEN_PAGE);
+    requestUpdate();
+    return;
+  }
+  localPosition = crossPointToBf(epub, currentSpineIndex, currentPage, totalPagesInSpine);
   const auto result = BookFusionSyncClient::getProgress(bookId, remotePosition);
 
+  if (result == BookFusionSyncClient::OK) {
+    remoteSpine = remotePosition.chapterIndex;
+    remoteFraction = remotePosition.pagePositionInBook * epub->getSpineItemsCount() - remoteSpine;
+    if (remoteSpine < 0 || remoteSpine >= epub->getSpineItemsCount() ||
+        remoteFraction < -0.001f || remoteFraction > 1.001f) {
+      state = SYNC_FAILED;
+      statusMessage = tr(STR_BF_EDITION);
+      requestUpdate();
+      return;
+    }
+    remoteFraction = std::clamp(remoteFraction + 0.000001f, 0.0f, 1.0f);
+  }
   if (autoSend && (result == BookFusionSyncClient::OK || result == BookFusionSyncClient::NOT_FOUND)) {
     if (BookFusionSyncClient::shouldSendOnClose(localPosition, remotePosition, result)) {
       performUpload();
@@ -110,9 +120,6 @@ void BookFusionSyncActivity::performSync() {
     requestUpdate(true);
     return;
   }
-
-  // Convert remote BF position → CrossPoint
-  remoteCrossPoint = bfToCrossPoint(epub, remotePosition, currentSpineIndex, totalPagesInSpine);
 
   {
     RenderLock lock(*this);
@@ -286,11 +293,11 @@ void BookFusionSyncActivity::render(RenderLock&&) {
   if (state == SHOWING_RESULT) {
     renderer.drawCenteredText(UI_10_FONT_ID, 120, tr(STR_PROGRESS_FOUND), true, EpdFontFamily::BOLD);
 
-    const int remoteTocIndex = epub->getTocIndexForSpineIndex(remoteCrossPoint.spineIndex);
+    const int remoteTocIndex = epub->getTocIndexForSpineIndex(remoteSpine);
     const int localTocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
     const std::string remoteChapter =
         (remoteTocIndex >= 0) ? epub->getTocItem(remoteTocIndex).title
-                              : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(remoteCrossPoint.spineIndex + 1));
+                              : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(remoteSpine + 1));
     const std::string localChapter =
         (localTocIndex >= 0) ? epub->getTocItem(localTocIndex).title
                              : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(currentSpineIndex + 1));
@@ -300,8 +307,7 @@ void BookFusionSyncActivity::render(RenderLock&&) {
     snprintf(remoteChapterStr, sizeof(remoteChapterStr), "  %s", remoteChapter.c_str());
     renderer.drawText(UI_10_FONT_ID, 20, 120 + 2 * row, remoteChapterStr);
     char remotePageStr[64];
-    snprintf(remotePageStr, sizeof(remotePageStr), tr(STR_PAGE_OVERALL_FORMAT), remoteCrossPoint.pageNumber + 1,
-             remotePosition.percentage);
+    snprintf(remotePageStr, sizeof(remotePageStr), "  %.2f%%", remotePosition.percentage);
     renderer.drawText(UI_10_FONT_ID, 20, 120 + 3 * row, remotePageStr);
 
     renderer.drawText(UI_10_FONT_ID, 20, 120 + 5 * row, tr(STR_STATS_THIS_DEVICE_SCREEN), true);
@@ -442,7 +448,7 @@ void BookFusionSyncActivity::loop() {
     if (tappedOption) selectedOption = tapped;
     if (tappedOption || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (selectedOption == 0) {
-        setResult(BookFusionPageResult{remoteCrossPoint.spineIndex, remoteCrossPoint.pageNumber});
+        setResult(BookFusionPageResult{remoteSpine, remoteFraction});
         finish();
       } else {
         performUpload();
