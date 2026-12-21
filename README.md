@@ -24,11 +24,11 @@ Open **File Transfer → BookFusion** to link your account or browse your linked
 | Sync multiple books | File Transfer → **Sync Books** |
 | Sync one folder | Browse Files → highlight the folder → hold Confirm → **Sync Folder** |
 | Browse and download BookFusion titles | File Transfer → **BookFusion** after linking |
-| Compare a downloaded EPUB with BookFusion | Reader menu → **BookFusion Sync**, beside **Sync Book** |
+| Compare a downloaded EPUB with BookFusion | Reader menu → bookmark tab → **BookFusion Sync** |
 
 In the BookFusion library, tap **Search** or select it with the buttons. Enter part of a title or author name. The reader checks online library pages in order, skipping pages with no matches. The search screen stays still while the reader checks pages. Large libraries can take time. Back cancels the scan between requests. If results sit untouched for three seconds, the screen refreshes once to clear residual ink. **Load next page** finds the next group of matches. Back on the first results page returns to the original library page. Select Search again to edit or clear the term.
 
-The accounts work independently. For example, if you read ahead in the BookFusion app, choose **BookFusion Sync → Apply remote progress** on the Metalio Plus. Check the page, then use **Sync Book** to share that position with CrossPoint Sync. Each service has its own copy of your progress.
+The accounts work independently. For example, if you read ahead in the BookFusion app, choose **BookFusion Sync → Use BookFusion progress** on the Metalio Plus. Check the page, then use **Sync Book** to share that position with CrossPoint Sync. Each service has its own copy of your progress.
 
 ### Set up CrossPoint Sync
 
@@ -44,7 +44,10 @@ See [Reading Stats Sync](docs/reading-stats-sync.md) for bulk sync, server compa
 1. Open **Settings → System → BookFusion Sync → Link Account** and connect to Wi-Fi.
 2. Scan the QR code or open the displayed address on your phone. Enter the pairing code and approve the request.
 3. Open **File Transfer → BookFusion**, choose a title, and wait for the download to finish. Downloads go to the root of the SD card.
-4. Open the downloaded EPUB and choose **BookFusion Sync**. Check the local and remote progress before choosing **Apply remote progress** or **Upload local progress**.
+4. Open the downloaded EPUB, open the reader menu, and tap the bookmark icon. Choose **BookFusion Sync** to compare **This Device** with **BookFusion**.
+5. Before switching devices, choose **Send progress to BookFusion** (or **Upload** if there is no previous position). Wait for **Progress uploaded!**. When returning to the Plus, choose **Use BookFusion progress** to move to your cloud position. Use Back to leave both positions unchanged.
+
+This sends the reading position manually. The EPUB must already be linked through a BookFusion download. Renaming or moving that file can break its link. Page numbers can differ between devices because their layouts differ.
 
 On the Metalio Plus, opening BookFusion from File Transfer briefly restarts the reader in network mode to free memory for the secure connection. Back on the first page returns to Home or the open book. If the library fails to load from Settings, choose **Retry** to try network mode. A certificate error means the reader could not verify the server. Check that your Wi-Fi allows time synchronization.
 

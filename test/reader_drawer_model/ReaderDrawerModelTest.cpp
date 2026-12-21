@@ -373,6 +373,21 @@ TEST(ReaderDrawerModelTest, CharacterSpacingReservesPreviewAndUsesSliderInput) {
   EXPECT_TRUE(readerDrawerSliderPreviewsText(ReaderDrawerPane::CharacterSpacing));
 }
 
+TEST(ReaderDrawerModel, TouchBookmarkTabOffersBookFusionForLinkedBooks) {
+  ReaderDrawerAvailability available{};
+  available.hasBookmarks = available.hasClippings = true;
+  for (bool linked : {false, true}) {
+    available.bookFusionLinked = linked;
+    const auto tab = makeReaderDrawerCatalog(available)[static_cast<size_t>(ReaderDrawerTab::Location)];
+    int fusion = 0;
+    for (size_t i = 0; i < tab.count; ++i) {
+      fusion += tab.items[i] == ReaderDrawerCatalogItem::BookFusionSync;
+      EXPECT_NE(tab.items[i], ReaderDrawerCatalogItem::SyncProgress);
+    }
+    EXPECT_EQ(fusion, linked ? 1 : 0);
+  }
+}
+
 TEST(ReaderDrawerModel, BookFusionNeverReplacesCrossPointSync) {
   ReaderDrawerAvailability available{};
   available.buttonDevice = available.hasBookmarks = available.hasClippings = true;

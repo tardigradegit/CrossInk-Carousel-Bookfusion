@@ -233,9 +233,10 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   }
   location.add(ReaderDrawerCatalogItem::SaveClipping);
   if (available.hasClippings) location.add(ReaderDrawerCatalogItem::ViewClippings);
+  if (available.buttonDevice) location.add(ReaderDrawerCatalogItem::SyncProgress);
+  // The touch frontlight panel provides CrossPoint sync only.
+  if (available.bookFusionLinked) location.add(ReaderDrawerCatalogItem::BookFusionSync);
   if (available.buttonDevice) {
-    location.add(ReaderDrawerCatalogItem::SyncProgress);
-    if (available.bookFusionLinked) location.add(ReaderDrawerCatalogItem::BookFusionSync);
     location.add(ReaderDrawerCatalogItem::NearbyPositionSync);
     location.add(ReaderDrawerCatalogItem::SendNearbyBook);
   }

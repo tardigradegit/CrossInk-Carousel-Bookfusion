@@ -49,6 +49,31 @@ TEST(BookFusion, SkipsUnmatchedPagesAndPreservesLastHitAtEnd) {
   EXPECT_EQ(result.books[0].id, 9u);
 }
 
+TEST(BookFusion, ReadsAndUploadsPositionOnlyOnRequest) {
+  BF_TOKEN_STORE.setToken("test");
+  fake = {};
+  fake.status = 404;
+  BookFusionPosition remote;
+  EXPECT_EQ(Client::getProgress(42, remote), Client::NOT_FOUND);
+  EXPECT_TRUE(fake.sent.empty());
+  fake.status = 200;
+  fake.body = R"({"percentage":32.5,"chapter_index":4,"page_position_in_book":0.25})";
+  ASSERT_EQ(Client::getProgress(42, remote), Client::OK);
+  EXPECT_FLOAT_EQ(remote.percentage, 32.5f);
+  EXPECT_EQ(remote.chapterIndex, 4);
+  EXPECT_FLOAT_EQ(remote.pagePositionInBook, 0.25f);
+  EXPECT_TRUE(fake.sent.empty());
+  fake.status = 201;
+  ASSERT_EQ(Client::setProgress(42, {50.5f, 8, 0.5f}), Client::OK);
+  EXPECT_NE(fake.sent.find(R"("percentage":50.5)"), std::string::npos);
+  EXPECT_NE(fake.sent.find(R"("chapter_index":8)"), std::string::npos);
+  EXPECT_NE(fake.sent.find(R"("page_position_in_book":0.5)"), std::string::npos);
+  EXPECT_EQ(fake.auth, "Bearer test");
+  fake.status = 401;
+  EXPECT_EQ(Client::setProgress(42, remote), Client::AUTH_FAILED);
+  fake = {};
+}
+
 TEST(BookFusion, KeepsEveryItemAcrossPages) {
   BF_TOKEN_STORE.setToken("test");
   BookFusionSearchResult result;
