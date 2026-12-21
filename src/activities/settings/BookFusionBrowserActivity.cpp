@@ -153,7 +153,7 @@ void BookFusionBrowserActivity::loadPage(int page) {
       state = BROWSING;
       selectedIndex = searchResult.count;
     }
-    requestUpdate();
+    showResults();
     return;
   }
   if (err != BookFusionSyncClient::OK) {
@@ -184,7 +184,17 @@ void BookFusionBrowserActivity::loadPage(int page) {
     if (!query.empty() && searchResult.count && (matchPages.empty() || matchPages.back() != page))
       matchPages.push_back(page);
   }
-  requestUpdate();
+  showResults();
+}
+
+void BookFusionBrowserActivity::showResults() {
+  if (query.empty()) {
+    requestUpdate();
+    return;
+  }
+  requestUpdateAndWait();
+  resultsShownAt = millis();
+  cleanupPending = true;
 }
 
 void BookFusionBrowserActivity::startDownload(int bookIndex) {
@@ -356,6 +366,24 @@ void BookFusionBrowserActivity::loop() {
 
   if (state == BROWSING) {
     const int totalItems = 1 + searchResult.count + (searchResult.hasMore ? 1 : 0);
+
+    // Only the first idle interval after a completed search gets a cleanup
+    // pass. Never re-arm from render(), a selection change or a download.
+    if (cleanupPending) {
+      int tx, ty;
+      if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() ||
+          mappedInput.wasScreenTouchDown(tx, ty) || mappedInput.isScreenTouchHeld(tx, ty) ||
+          mappedInput.wasScreenTouchReleased()) {
+        cleanupPending = false;
+      } else if (millis() - resultsShownAt >= 3000) {
+        cleanupPending = false;
+        {
+          RenderLock lock(*this);
+          refreshResults = true;
+        }
+        requestUpdate();
+      }
+    }
 
     if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
         mappedInput.wasReleased(MappedInputManager::Button::Back)) {

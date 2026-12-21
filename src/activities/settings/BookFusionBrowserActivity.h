@@ -48,6 +48,9 @@ class BookFusionBrowserActivity final : public Activity {
   int scanPage = 1;
   bool scanning = false;
   bool refreshResults = false;
+  bool cleanupPending = false;
+  unsigned long resultsShownAt = 0;
+  void showResults();
   std::vector<int> matchPages;
   std::string query;
   void openSearch();

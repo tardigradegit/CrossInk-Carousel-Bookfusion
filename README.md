@@ -26,7 +26,7 @@ Open **File Transfer → BookFusion** to link your account or browse your linked
 | Browse and download BookFusion titles | File Transfer → **BookFusion** after linking |
 | Compare a downloaded EPUB with BookFusion | Reader menu → **BookFusion Sync**, beside **Sync Book** |
 
-In the BookFusion library, tap **Search** or select it with the buttons. Enter part of a title or author name. The reader checks online library pages in order, skipping pages with no matches. The search screen stays still while the reader checks pages. Large libraries can take time. Back cancels the scan between requests. **Load next page** finds the next group of matches. Back on the first results page returns to the original library page. Select Search again to edit or clear the term.
+In the BookFusion library, tap **Search** or select it with the buttons. Enter part of a title or author name. The reader checks online library pages in order, skipping pages with no matches. The search screen stays still while the reader checks pages. Large libraries can take time. Back cancels the scan between requests. If results sit untouched for three seconds, the screen refreshes once to clear residual ink. **Load next page** finds the next group of matches. Back on the first results page returns to the original library page. Select Search again to edit or clear the term.
 
 The accounts work independently. For example, if you read ahead in the BookFusion app, choose **BookFusion Sync → Apply remote progress** on the Metalio Plus. Check the page, then use **Sync Book** to share that position with CrossPoint Sync. Each service has its own copy of your progress.
 
