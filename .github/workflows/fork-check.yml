@@ -50,7 +50,7 @@ jobs:
         env:
           SCONSFLAGS: -k
       - name: Verify synchronous Plus display driver was selected
-        run: test -f .pio/build/metalio_eink4_plus/PlusEpdiyDriver.cpp
+        run: python3 scripts/test_metalio_panel.py .pio/build/metalio_eink4_plus/PlusEpdiyDriver.cpp
       - name: Check S31 application and Plus partition layout
         run: python3 scripts/check_metalio_plus.py .pio/build/metalio_eink4_plus/firmware.bin .pio/build/metalio_eink4_plus/partitions.bin
       - uses: actions/upload-artifact@v4
