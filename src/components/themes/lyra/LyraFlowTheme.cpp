@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -85,11 +86,49 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
                                         const BookReadingStats* stats, float progressPercent,
                                         const GlobalReadingStats* global, const char*) const {
   if (recentBooks.empty()) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (rect.width >= 600 && rect.height >= 600) {
+      const int cx = rect.x + rect.width / 2;
+      const int top = rect.y + 85;
+      const int depth = SETTINGS.flowCarouselSize == CrossPointSettings::CAROUSEL_5 ? 2 : 1;
+      for (int layer = depth; layer >= 0; --layer) {
+        const int h = 340 - layer * 44;
+        const int offset = layer * (depth == 2 ? 80 : 130);
+        for (const int sign : {-1, 1}) {
+          const int x = cx + sign * offset - 110;
+          const int y = top + (340 - h) / 2;
+          renderer.fillRoundedRect(x, y, 220, h, 10, Color::White);
+          renderer.drawRoundedRect(x, y, 220, h, 2, 10, true);
+          if (!layer) break;
+        }
+      }
+      renderer.drawCenteredText(UI_12_FONT_ID, top + 145, tr(STR_THEME_FLOW), true, EpdFontFamily::BOLD);
+      renderer.drawCenteredText(UI_10_FONT_ID, top + 385, tr(STR_FLOW_OPEN_FIRST_BOOK));
+      return;
+    }
+#endif
     drawEmptyRecents(renderer, rect);
     return;
   }
 
-  const auto& layout = (SETTINGS.flowCarouselSize == CrossPointSettings::CAROUSEL_5) ? LAYOUT_5 : LAYOUT_3;
+  const int pageWidth = renderer.getScreenWidth();
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  const bool featured = recentBooks.size() == 1 && rect.width >= 600;
+#else
+  constexpr bool featured = false;
+#endif
+  auto layout = (!featured && SETTINGS.flowCarouselSize == CrossPointSettings::CAROUSEL_5) ? LAYOUT_5 : LAYOUT_3;
+  if (featured) {
+    layout.centerW = rect.width / 2 - 40;
+    layout.coverTopOffset = 64;
+  }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (layout.fiveCover && pageWidth >= 600 && pageWidth <= 684) {
+    // Let the outer pair peek out from behind their neighbours on the wider panel.
+    layout.sideW = (pageWidth - layout.centerW) / 2 - 88;
+    layout.sideXNear = 92;
+  }
+#endif
   const int centerCoverWidth = layout.centerW;
   const int centerCoverHeight = layout.centerH;
   const int sideCoverWidth = layout.sideW;
@@ -100,8 +139,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   const int sideXLeftFar = layout.sideXFar;
   const int sideXRightEdgeFar = layout.sideXFar;
   const int kCoverTopOffset = layout.coverTopOffset;
-  const int pageWidth = renderer.getScreenWidth();
-  const int centerX = pageWidth / 2;
+  const int centerX = featured ? rect.x + 28 + centerCoverWidth / 2 : pageWidth / 2;
   const int titleLh = renderer.getLineHeight(UI_12_FONT_ID);
   const int authorLh = renderer.getLineHeight(UI_10_FONT_ID);
   const int count = std::min(static_cast<int>(recentBooks.size()), layout.fiveCover ? 5 : 3);
@@ -113,6 +151,7 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
   // Register the same slots on a cache hit. Overlaps resolve to the last
   // target registered, in the same back-to-front order as the artwork.
   auto& touch = TouchRegistry::getInstance();
+  if (featured) touch.add(rect, curIdx, TouchRegistry::Cover);
   const int sideY = centerY + centerCoverHeight / 2 - sideInnerHeight / 2;
   const auto addSide = [&](int x, int delta) {
     touch.add(Rect{x, sideY, sideCoverWidth, sideInnerHeight}, (curIdx + count + delta) % count, TouchRegistry::Cover);
@@ -415,31 +454,60 @@ void LyraFlowTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const 
     }
   }
 
-  // Title + author centered in the leftover vertical room between the time
-  // line and the rect bottom (which is laid out to align with the menu strip
-  // top — see LyraFlowMetrics::homeCoverTileHeight).
-  // Use the slot-anchored time row Y here, not the cover-anchored one, so
-  // the title/author block lands at a consistent Y for every cover aspect
-  // ratio — the bar and time text may shift upward for shorter covers, but
-  // the title block stays put.
-  const int textAreaTop = slotTimeReadY + timeReadFontLh + 1;
-  const int textAreaBottom = rect.y + rect.height;
-  const int textAreaHeight = std::max(0, textAreaBottom - textAreaTop);
-  const int titleBlockHeight = titleLh + (hasAuthorLine ? (1 + authorLh) : 0);
-  const int titleTopY = textAreaTop + std::max(0, (textAreaHeight - titleBlockHeight) / 2);
+  if (featured) {
+    const int x = rect.x + rect.width / 2 + 20;
+    const int width = rect.x + rect.width - x - 28;
+    int y = centerY;
+    for (const auto& line : renderer.wrappedText(UI_12_FONT_ID, filename.c_str(), width, 5, EpdFontFamily::BOLD)) {
+      renderer.drawText(UI_12_FONT_ID, x, y, line.c_str(), true, EpdFontFamily::BOLD);
+      y += titleLh;
+    }
+    if (hasAuthorLine) {
+      y += 14;
+      for (const auto& line : renderer.wrappedText(UI_10_FONT_ID, recentBooks[curIdx].author.c_str(), width, 2)) {
+        renderer.drawText(UI_10_FONT_ID, x, y, line.c_str());
+        y += authorLh;
+      }
+    }
+    const int readY = centerY + centerCoverHeight - 78;
+    if (progressPercent >= 0.0f) {
+      char percent[8];
+      snprintf(percent, sizeof(percent), "%d%%", static_cast<int>(std::round(std::clamp(progressPercent, 0.0f, 100.0f))));
+      renderer.drawText(UI_10_FONT_ID, x, readY - authorLh - 18, percent);
+    }
+    renderer.fillRoundedRect(x, readY, width, 78, 14, Color::Black);
+    const auto label = renderer.truncatedText(UI_12_FONT_ID, tr(STR_READ), width - 20, EpdFontFamily::BOLD);
+    const int labelWidth = renderer.getTextWidth(UI_12_FONT_ID, label.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, x + (width - labelWidth) / 2, readY + (78 - titleLh) / 2, label.c_str(), false,
+                      EpdFontFamily::BOLD);
+  } else {
+    // Title + author centered in the leftover vertical room between the time
+    // line and the rect bottom (which is laid out to align with the menu strip
+    // top — see LyraFlowMetrics::homeCoverTileHeight).
+    // Use the slot-anchored time row Y here, not the cover-anchored one, so
+    // the title/author block lands at a consistent Y for every cover aspect
+    // ratio — the bar and time text may shift upward for shorter covers, but
+    // the title block stays put.
+    const int textAreaTop = slotTimeReadY + timeReadFontLh + 1;
+    const int textAreaBottom = rect.y + rect.height;
+    const int textAreaHeight = std::max(0, textAreaBottom - textAreaTop);
+    const int titleBlockHeight = titleLh + (hasAuthorLine ? (1 + authorLh) : 0);
+    const int titleTopY = textAreaTop + std::max(0, (textAreaHeight - titleBlockHeight) / 2);
 
-  const std::string truncatedTitle =
-      renderer.truncatedText(UI_12_FONT_ID, filename.c_str(), pageWidth - 40, EpdFontFamily::BOLD);
-  const int titleWidth = renderer.getTextWidth(UI_12_FONT_ID, truncatedTitle.c_str(), EpdFontFamily::BOLD);
-  renderer.drawText(UI_12_FONT_ID, centerX - titleWidth / 2, titleTopY, truncatedTitle.c_str(), true,
-                    EpdFontFamily::BOLD);
+    const std::string truncatedTitle =
+        renderer.truncatedText(UI_12_FONT_ID, filename.c_str(), pageWidth - 40, EpdFontFamily::BOLD);
+    const int titleWidth = renderer.getTextWidth(UI_12_FONT_ID, truncatedTitle.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, centerX - titleWidth / 2, titleTopY, truncatedTitle.c_str(), true,
+                      EpdFontFamily::BOLD);
 
-  if (hasAuthorLine) {
-    const int authorY = titleTopY + titleLh + 1;
-    const std::string truncatedAuthor =
-        renderer.truncatedText(UI_10_FONT_ID, recentBooks[curIdx].author.c_str(), pageWidth - 40);
-    const int authorWidth = renderer.getTextWidth(UI_10_FONT_ID, truncatedAuthor.c_str());
-    renderer.drawText(UI_10_FONT_ID, centerX - authorWidth / 2, authorY, truncatedAuthor.c_str(), true);
+    if (hasAuthorLine) {
+      const int authorY = titleTopY + titleLh + 1;
+      const std::string truncatedAuthor =
+          renderer.truncatedText(UI_10_FONT_ID, recentBooks[curIdx].author.c_str(), pageWidth - 40);
+      const int authorWidth = renderer.getTextWidth(UI_10_FONT_ID, truncatedAuthor.c_str());
+      renderer.drawText(UI_10_FONT_ID, centerX - authorWidth / 2, authorY, truncatedAuthor.c_str(), true);
+    }
+
   }
 
   // The halo stays visible during menu navigation. Cache it with the cover.

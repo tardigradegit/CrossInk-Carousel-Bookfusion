@@ -8,7 +8,7 @@ The Plus uses larger UI fonts. Choose **Settings → Display → UI Scale → La
 
 ## Finding the carousel
 
-A quote on Home means the Minimal theme has no recent book. On the Plus in portrait, tap **Settings → Display → UI Theme → Flow** for the carousel. In Minimal you can also swipe down for Settings, up for Menu, or right for Browse (Library if swapped). Opening a book adds it to your recent books. Flow shows labeled shortcuts underneath the carousel in portrait. Tap a side cover to bring it to the center, then tap the center book to read.
+A quote on Home means the Minimal theme has no recent book. On the Plus in portrait, tap **Settings → Display → UI Theme → Flow** for the carousel. In Minimal you can also swipe down for Settings, up for Menu, or right for Browse (Library if swapped). Opening a book adds it to your recent books. With one recent book, Flow puts the cover beside its title and Read button. Lyra Carousel keeps the cover centered. With more books, Flow uses your three- or five-cover setting. Flow shows labeled shortcuts underneath the carousel in portrait. Tap a side cover to bring it to the center, then tap the center book to read.
 
 ## Sync shortcuts
 
