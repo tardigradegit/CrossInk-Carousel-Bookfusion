@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
 
 #include "BookFusionSyncClient.h"
 #include "activities/Activity.h"
@@ -44,6 +45,8 @@ class BookFusionBrowserActivity final : public Activity {
   int selectedIndex = 0;
   int currentPage = 1;
   int browsePage = 1;
+  int scanPage = 1;
+  std::vector<int> matchPages;
   std::string query;
   void openSearch();
   void queuePage(int page, std::string term);

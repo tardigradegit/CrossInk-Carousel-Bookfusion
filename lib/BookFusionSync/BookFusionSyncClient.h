@@ -92,6 +92,7 @@ class BookFusionSyncClient {
   static Error setProgress(uint32_t bookId, const BookFusionPosition& pos);
 
   // --- Library Browse & Download ---
+  // NOT_FOUND on later pages preserves the last rows. Check hasMore to continue scanning.
   static Error searchBooks(int page, BookFusionSearchResult& out, const std::string& query = {});
   static Error getDownloadUrl(uint32_t bookId, std::string& outUrl);
 

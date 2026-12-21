@@ -77,7 +77,8 @@ void BookFusionBrowserActivity::onWifiSelectionComplete(bool success) {
   {
     RenderLock lock(*this);
     state = LOADING;
-    currentPage = 1;
+    currentPage = scanPage = 1;
+    matchPages.clear();
   }
   requestUpdate();
 }
@@ -86,7 +87,8 @@ void BookFusionBrowserActivity::queuePage(int page, std::string term) {
   {
     RenderLock lock(*this);
     query = std::move(term);
-    currentPage = page;
+    currentPage = scanPage = page;
+    matchPages.clear();
     state = LOADING;
   }
   requestUpdate();
@@ -112,6 +114,7 @@ void BookFusionBrowserActivity::loadPage(int page) {
   {
     RenderLock lock(*this);
     state = LOADING;
+    scanPage = page;
     selectedIndex = 0;
   }
   requestUpdate(true);
@@ -129,6 +132,13 @@ void BookFusionBrowserActivity::loadPage(int page) {
     err = BookFusionSyncClient::searchBooks(page, searchResult, query);
   }
 
+  if (!query.empty() && (err == BookFusionSyncClient::NOT_FOUND ||
+                         (err == BookFusionSyncClient::OK && searchResult.count == 0)) && searchResult.hasMore) {
+    // Yield to the input loop between HTTPS requests so Back can stop a scan.
+    RenderLock lock(*this);
+    scanPage = page + 1;
+    return;
+  }
   if (page > 1 && err == BookFusionSyncClient::NOT_FOUND) {
     {
       RenderLock lock(*this);
@@ -163,6 +173,8 @@ void BookFusionBrowserActivity::loadPage(int page) {
     RenderLock lock(*this);
     state = BROWSING;
     currentPage = page;
+    if (!query.empty() && searchResult.count && (matchPages.empty() || matchPages.back() != page))
+      matchPages.push_back(page);
   }
   requestUpdate();
 }
@@ -285,7 +297,12 @@ void BookFusionBrowserActivity::leave() {
 
 void BookFusionBrowserActivity::loop() {
   if (state == LOADING) {
-    loadPage(currentPage);
+    if (!query.empty() && (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+                           mappedInput.wasReleased(MappedInputManager::Button::Back))) {
+      queuePage(browsePage, {});
+      return;
+    }
+    loadPage(scanPage);
     return;
   }
   if (state == WIFI_SELECTION || state == DOWNLOADING) {
@@ -307,7 +324,7 @@ void BookFusionBrowserActivity::loop() {
         state = WIFI_SELECTION;
       }
       if (WiFi.status() == WL_CONNECTED)
-        loadPage(currentPage);
+        loadPage(scanPage);
       else
         startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
                                [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
@@ -334,10 +351,13 @@ void BookFusionBrowserActivity::loop() {
 
     if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
         mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      if (currentPage > 1) {
-        loadPage(currentPage - 1);
+      if (matchPages.size() > 1) {
+        matchPages.pop_back();
+        loadPage(matchPages.back());
       } else if (!query.empty()) {
         queuePage(browsePage, {});
+      } else if (currentPage > 1) {
+        loadPage(currentPage - 1);
       } else {
         leave();
       }
@@ -400,7 +420,14 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
     GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_BF_BROWSE_LIBRARY));
 
   if (state == WIFI_SELECTION || state == LOADING) {
-    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_LOADING));
+    if (query.empty()) {
+      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_LOADING));
+    } else {
+      char pageLabel[64];
+      snprintf(pageLabel, sizeof(pageLabel), tr(STR_SYNC_PAGE_FORMAT), scanPage);
+      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - 60, tr(STR_SEARCH));
+      renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, pageLabel);
+    }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer();

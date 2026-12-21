@@ -10,19 +10,43 @@ BookFusionTokenStore BookFusionTokenStore::instance;
 void BookFusionTokenStore::setToken(const std::string& token) { accessToken = token; }
 using Client = BookFusionSyncClient;
 
-TEST(BookFusion, SendsEscapedQueryAcrossPagesAndClearsForBrowsing) {
+TEST(BookFusion, FiltersUnmodifiedLibraryByFullTitleAndAuthor) {
   BF_TOKEN_STORE.setToken("test");
   BookFusionSearchResult result;
-  fake.body = R"([{"id":42,"title":"A match"}])";
-  ASSERT_EQ(Client::searchBooks(2, result, "A \"match\""), Client::OK);
-  EXPECT_NE(fake.sent.find(R"("query":"A \"match\"")"), std::string::npos);
-  EXPECT_NE(fake.sent.find(R"("page":2)"), std::string::npos);
-  EXPECT_EQ(result.books[0].id, 42u);
-  fake.body = "[]";
+  fake.body = R"([{"id":1,"title":"Other"},{"id":2,"title":"The Long Night"},
+                  {"id":3,"authors":[{"name":"A"},{"name":"Night Owl"}]},
+                  {"id":4,"title":"12345678901234567890123456789012345678901234567890123456789012345night"}])";
+  ASSERT_EQ(Client::searchBooks(1, result, "NIGHT"), Client::OK);
+  EXPECT_EQ(result.count, 3);
+  EXPECT_EQ(result.books[0].id, 2u);
+  EXPECT_EQ(result.books[1].id, 3u);
+  EXPECT_EQ(result.books[2].id, 4u);
+  EXPECT_EQ(fake.sent.find("\"query\""), std::string::npos);
   ASSERT_EQ(Client::searchBooks(1, result, "missing"), Client::OK);
   EXPECT_EQ(result.count, 0);
+  EXPECT_FALSE(result.hasMore);
   ASSERT_EQ(Client::searchBooks(1, result), Client::OK);
-  EXPECT_EQ(fake.sent.find("\"query\""), std::string::npos);
+  EXPECT_EQ(result.count, 4);
+}
+
+TEST(BookFusion, SkipsUnmatchedPagesAndPreservesLastHitAtEnd) {
+  BF_TOKEN_STORE.setToken("test");
+  BookFusionSearchResult result;
+  fake.body = R"([{"id":1},{"id":2},{"id":3},{"id":4},{"id":5},{"id":6},{"id":7},{"id":8}])";
+  ASSERT_EQ(Client::searchBooks(1, result, "needle"), Client::OK);
+  EXPECT_EQ(result.count, 0);
+  EXPECT_TRUE(result.hasMore);
+  ASSERT_EQ(Client::searchBooks(2, result, "needle"), Client::NOT_FOUND);
+  EXPECT_TRUE(result.hasMore);
+  fake.body = R"([{"id":9,"title":"Needle"},{"id":10},{"id":11},{"id":12},{"id":13},{"id":14},{"id":15},{"id":16}])";
+  ASSERT_EQ(Client::searchBooks(3, result, "needle"), Client::OK);
+  EXPECT_EQ(result.count, 1);
+  EXPECT_TRUE(result.hasMore);
+  fake.body = R"([{"id":17,"title":"Other"}])";
+  ASSERT_EQ(Client::searchBooks(4, result, "needle"), Client::NOT_FOUND);
+  EXPECT_FALSE(result.hasMore);
+  EXPECT_EQ(result.count, 1);
+  EXPECT_EQ(result.books[0].id, 9u);
 }
 
 TEST(BookFusion, KeepsEveryItemAcrossPages) {

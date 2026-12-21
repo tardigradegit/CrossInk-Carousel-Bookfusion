@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 
 #include "BookFusionTokenStore.h"
 
@@ -253,7 +254,6 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   reqBody["page"] = page;
   reqBody["per_page"] = BookFusionSearchResult::MAX_BOOKS;
   reqBody["sort"] = "added_at-desc";
-  if (!query.empty()) reqBody["query"] = query.c_str();
   const int httpCode = response.request(url, &reqBody);
   LOG_DBG("BFS", "searchBooks page=%d response: %d", page, httpCode);
   if (httpCode < 0) return response.failure;
@@ -293,15 +293,34 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
     out.hasMore = false;
     return NOT_FOUND;
   }
-  out.count = 0;
+  // Page through the normal library. The server can ignore a query and
+  // return unrelated books. Match before truncating the display fields.
   out.hasMore = arr.size() >= BookFusionSearchResult::MAX_BOOKS;
+  int matches = 0;
+  const auto contains = [&query](const char* text) {
+    for (; *text; ++text) {
+      if (strncasecmp(text, query.c_str(), query.size()) == 0) return true;
+    }
+    return false;
+  };
 
   for (JsonObject book : arr) {
-    if (out.count >= BookFusionSearchResult::MAX_BOOKS) break;
+    if (matches >= BookFusionSearchResult::MAX_BOOKS) break;
+    const uint32_t id = book["id"] | static_cast<uint32_t>(0);
+    if (id == 0) continue;
+    if (!query.empty() && !contains(book["title"] | "")) {
+      bool found = false;
+      for (JsonObject author : book["authors"].as<JsonArray>()) {
+        if (contains(author["name"] | "")) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) continue;
+    }
 
-    BookFusionBook& b = out.books[out.count];
-    b.id = book["id"] | static_cast<uint32_t>(0);
-    if (b.id == 0) continue;
+    BookFusionBook& b = out.books[matches++];
+    b.id = id;
 
     strlcpy(b.title, book["title"] | "Untitled", sizeof(b.title));
     strlcpy(b.format, book["format"] | "epub", sizeof(b.format));
@@ -319,9 +338,11 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
       }
     }
 
-    out.count++;
   }
 
+  // Preserve the last visible matches while scanning subsequent pages.
+  if (!query.empty() && page > 1 && matches == 0) return NOT_FOUND;
+  out.count = matches;
   LOG_DBG("BFS", "searchBooks: %d books on page %d, hasMore=%d", out.count, page, out.hasMore);
   return OK;
 }
