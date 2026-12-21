@@ -18,6 +18,7 @@
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
 #include "activities/ActivityManager.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
@@ -26,7 +27,18 @@
 #include "util/StringUtils.h"
 
 namespace {
-constexpr int PAGE_ITEMS = BookFusionSearchResult::MAX_BOOKS + 1;
+constexpr int PAGE_ITEMS = BookFusionSearchResult::MAX_BOOKS + 2;  // Search, eight books, next page.
+
+Rect libraryRows(const GfxRenderer& renderer, const MappedInputManager& input) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto header = TouchHeaderBackButton::headerRect(renderer, input);
+  const int top = (input.hasTouch() ? header.y + header.height : metrics.topPadding + metrics.headerHeight) +
+                  metrics.verticalSpacing;
+  return Rect{0, top, renderer.getScreenWidth(),
+              renderer.getScreenHeight() - top - metrics.buttonHintsHeight - metrics.verticalSpacing};
+}
+
+int rowHeight(const Rect& area) { return std::clamp(area.height / PAGE_ITEMS, 1, 110); }
 }  // namespace
 
 void BookFusionBrowserActivity::onEnter() {
@@ -70,6 +82,32 @@ void BookFusionBrowserActivity::onWifiSelectionComplete(bool success) {
   requestUpdate();
 }
 
+void BookFusionBrowserActivity::queuePage(int page, std::string term) {
+  {
+    RenderLock lock(*this);
+    query = std::move(term);
+    currentPage = page;
+    state = LOADING;
+  }
+  requestUpdate();
+}
+
+void BookFusionBrowserActivity::openSearch() {
+  startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), query, 80),
+                         [this](const ActivityResult& result) {
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    auto term = std::get<KeyboardResult>(result.data).text;
+    const auto first = term.find_first_not_of(" ");
+    term = first == std::string::npos ? "" : term.substr(first, term.find_last_not_of(" ") - first + 1);
+    if (query.empty()) browsePage = currentPage;
+    const int page = term.empty() ? browsePage : 1;
+    queuePage(page, std::move(term));
+  });
+}
+
 void BookFusionBrowserActivity::loadPage(int page) {
   {
     RenderLock lock(*this);
@@ -81,21 +119,21 @@ void BookFusionBrowserActivity::loadPage(int page) {
   // The X4 can lose its clock on power-off. Give SNTP time to set it
   // before the first verified HTTPS request. Never bypass verification.
   if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
-  auto err = BookFusionSyncClient::searchBooks(page, searchResult);
+  auto err = BookFusionSyncClient::searchBooks(page, searchResult, query);
   if (err == BookFusionSyncClient::CERT_FAILED && trustedtime::syncNow(5000)) {
-    err = BookFusionSyncClient::searchBooks(page, searchResult);
+    err = BookFusionSyncClient::searchBooks(page, searchResult, query);
   } else if (err == BookFusionSyncClient::CONNECT_FAILED || err == BookFusionSyncClient::TLS_FAILED ||
              err == BookFusionSyncClient::RESPONSE_FAILED) {
     // Search is read-only. Retry once after releasing the previous TLS session.
     delay(500);
-    err = BookFusionSyncClient::searchBooks(page, searchResult);
+    err = BookFusionSyncClient::searchBooks(page, searchResult, query);
   }
 
   if (page > 1 && err == BookFusionSyncClient::NOT_FOUND) {
     {
       RenderLock lock(*this);
       state = BROWSING;
-      selectedIndex = std::max(0, searchResult.count - 1);
+      selectedIndex = searchResult.count;
     }
     requestUpdate();
     return;
@@ -111,7 +149,7 @@ void BookFusionBrowserActivity::loadPage(int page) {
     return;
   }
 
-  if (searchResult.count == 0) {
+  if (searchResult.count == 0 && query.empty()) {
     {
       RenderLock lock(*this);
       state = ERROR;
@@ -292,12 +330,14 @@ void BookFusionBrowserActivity::loop() {
   }
 
   if (state == BROWSING) {
-    const int totalItems = searchResult.count + (searchResult.hasMore ? 1 : 0);
+    const int totalItems = 1 + searchResult.count + (searchResult.hasMore ? 1 : 0);
 
     if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
         mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       if (currentPage > 1) {
         loadPage(currentPage - 1);
+      } else if (!query.empty()) {
+        queuePage(browsePage, {});
       } else {
         leave();
       }
@@ -305,11 +345,19 @@ void BookFusionBrowserActivity::loop() {
     }
 
     int tapped = -1;
-    const bool tappedRow = mappedInput.wasItemTapped(tapped) && tapped >= 0 && tapped < totalItems;
+    int x, y;
+    if (mappedInput.wasScreenTapped(x, y)) {
+      const Rect area = libraryRows(renderer, mappedInput);
+      if (x >= 0 && x < area.width && y >= area.y && y < area.y + area.height)
+        tapped = (y - area.y) / rowHeight(area);
+    }
+    const bool tappedRow = tapped >= 0 && tapped < totalItems;
     if (tappedRow) selectedIndex = tapped;
     if (tappedRow || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (selectedIndex < searchResult.count) {
-        startDownload(selectedIndex);
+      if (selectedIndex == 0) {
+        openSearch();
+      } else if (selectedIndex <= searchResult.count) {
+        startDownload(selectedIndex - 1);
       } else if (searchResult.hasMore) {
         loadPage(currentPage + 1);
       }
@@ -398,27 +446,33 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
   }
 
   // BROWSING state — draw paginated book list via UITheme.
-  const int totalItems = searchResult.count + (searchResult.hasMore ? 1 : 0);
-  const int contentTop =
-      (mappedInput.hasTouch() ? header.y + header.height : metrics.topPadding + metrics.headerHeight) +
-      metrics.verticalSpacing;
-  const int contentHeight = pageHeight - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
+  const int totalItems = 1 + searchResult.count + (searchResult.hasMore ? 1 : 0);
+  const Rect area = libraryRows(renderer, mappedInput);
+  const int height = rowHeight(area);
+  const int line = renderer.getLineHeight(UI_10_FONT_ID);
+  for (int i = 0; i < totalItems; ++i) {
+    const int top = area.y + i * height;
+    std::string label;
+    if (i == 0) {
+      label = tr(STR_SEARCH);
+      if (!query.empty()) label += "  " + query;
+    } else if (i > searchResult.count) {
+      label = tr(STR_BF_NEXT_PAGE);
+    } else {
+      const auto& book = searchResult.books[i - 1];
+      label = book.title;
+      if (book.authors[0]) label += std::string(" — ") + book.authors;
+    }
+    if (selectedIndex == i)
+      renderer.drawRoundedRect(12, top + 2, area.width - 24, height - 4, 2, 12, true);
+    const auto text = renderer.truncatedText(UI_10_FONT_ID, label.c_str(), area.width - 64);
+    renderer.drawText(UI_10_FONT_ID, 32, top + (height - line) / 2, text.c_str());
+  }
+  if (!searchResult.count)
+    renderer.drawCenteredText(UI_10_FONT_ID, area.y + height + 16, tr(STR_LIBRARY_NO_RESULTS));
 
-  GUI.drawList(
-      renderer, Rect{0, contentTop, pageWidth, contentHeight}, totalItems, selectedIndex,
-      [this](int index) -> std::string {
-        if (index >= searchResult.count) return std::string(tr(STR_BF_NEXT_PAGE));
-        const auto& book = searchResult.books[index];
-        std::string text = book.title;
-        if (book.authors[0] != '\0') {
-          text += " \xe2\x80\x94 ";  // UTF-8 em-dash
-          text += book.authors;
-        }
-        return text;
-      },
-      nullptr, nullptr, nullptr, true);
-
-  const char* confirmLabel = (selectedIndex >= searchResult.count) ? tr(STR_OPEN) : tr(STR_DOWNLOAD);
+  const char* confirmLabel = selectedIndex == 0 ? tr(STR_SEARCH) :
+                             selectedIndex > searchResult.count ? tr(STR_OPEN) : tr(STR_DOWNLOAD);
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer();

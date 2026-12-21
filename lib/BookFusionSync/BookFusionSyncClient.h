@@ -92,7 +92,7 @@ class BookFusionSyncClient {
   static Error setProgress(uint32_t bookId, const BookFusionPosition& pos);
 
   // --- Library Browse & Download ---
-  static Error searchBooks(int page, BookFusionSearchResult& out);
+  static Error searchBooks(int page, BookFusionSearchResult& out, const std::string& query = {});
   static Error getDownloadUrl(uint32_t bookId, std::string& outUrl);
 
   static const char* errorString(Error error);

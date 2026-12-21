@@ -10,6 +10,21 @@ BookFusionTokenStore BookFusionTokenStore::instance;
 void BookFusionTokenStore::setToken(const std::string& token) { accessToken = token; }
 using Client = BookFusionSyncClient;
 
+TEST(BookFusion, SendsEscapedQueryAcrossPagesAndClearsForBrowsing) {
+  BF_TOKEN_STORE.setToken("test");
+  BookFusionSearchResult result;
+  fake.body = R"([{"id":42,"title":"A match"}])";
+  ASSERT_EQ(Client::searchBooks(2, result, "A \"match\""), Client::OK);
+  EXPECT_NE(fake.sent.find(R"("query":"A \"match\"")"), std::string::npos);
+  EXPECT_NE(fake.sent.find(R"("page":2)"), std::string::npos);
+  EXPECT_EQ(result.books[0].id, 42u);
+  fake.body = "[]";
+  ASSERT_EQ(Client::searchBooks(1, result, "missing"), Client::OK);
+  EXPECT_EQ(result.count, 0);
+  ASSERT_EQ(Client::searchBooks(1, result), Client::OK);
+  EXPECT_EQ(fake.sent.find("\"query\""), std::string::npos);
+}
+
 TEST(BookFusion, KeepsEveryItemAcrossPages) {
   BF_TOKEN_STORE.setToken("test");
   BookFusionSearchResult result;

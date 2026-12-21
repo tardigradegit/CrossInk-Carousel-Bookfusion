@@ -241,7 +241,8 @@ BookFusionSyncClient::Error BookFusionSyncClient::setProgress(uint32_t bookId, c
 
 // --- Library Browse & Download ---
 
-BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusionSearchResult& out) {
+BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusionSearchResult& out,
+                                                               const std::string& query) {
   if (!BF_TOKEN_STORE.hasToken()) return NO_TOKEN;
 
   char url[128];
@@ -252,6 +253,7 @@ BookFusionSyncClient::Error BookFusionSyncClient::searchBooks(int page, BookFusi
   reqBody["page"] = page;
   reqBody["per_page"] = BookFusionSearchResult::MAX_BOOKS;
   reqBody["sort"] = "added_at-desc";
+  if (!query.empty()) reqBody["query"] = query.c_str();
   const int httpCode = response.request(url, &reqBody);
   LOG_DBG("BFS", "searchBooks page=%d response: %d", page, httpCode);
   if (httpCode < 0) return response.failure;

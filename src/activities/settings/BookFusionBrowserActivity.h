@@ -43,6 +43,10 @@ class BookFusionBrowserActivity final : public Activity {
   BookFusionSearchResult searchResult;
   int selectedIndex = 0;
   int currentPage = 1;
+  int browsePage = 1;
+  std::string query;
+  void openSearch();
+  void queuePage(int page, std::string term);
 
   unsigned long lastProgressUpdateMs = 0;  // Throttle progress updates
   char downloadTitle[64] = {};
