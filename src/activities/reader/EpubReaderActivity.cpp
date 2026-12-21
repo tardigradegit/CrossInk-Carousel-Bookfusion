@@ -2718,17 +2718,23 @@ void EpubReaderActivity::onEnter() {
 }
 
 void EpubReaderActivity::closeWithBookFusion(std::function<void()> leaveReader) {
-  if (!BF_TOKEN_STORE.sendOnClose() || !epub || !section || activeFootnotePreview || footnoteDepth > 0 ||
-      currentSpineIndex < 0 ||
-      currentSpineIndex >= epub->getSpineItemsCount() || section->pageCount <= 0 ||
+  if (!BF_TOKEN_STORE.sendOnClose() || !epub || activeFootnotePreview || footnoteDepth > 0 ||
+      currentSpineIndex < 0 || epub->getSpineItemsCount() <= 0 ||
       !BookFusionBookIdStore::loadBookId(epub->getPath().c_str())) {
+    leaveReader();
+    return;
+  }
+  const int count = epub->getSpineItemsCount();
+  const bool finished = currentSpineIndex == count;
+  if (!finished && (!section || currentSpineIndex > count || !section->estimatedTotalPages())) {
     leaveReader();
     return;
   }
   pauseReadingPaceTimer("bookfusion_close");
   saveReadingProgress();
   startActivityForResult(std::make_unique<BookFusionSyncActivity>(
-      renderer, mappedInput, epub, epub->getPath(), currentSpineIndex, section->currentPage, section->estimatedTotalPages(), true),
+      renderer, mappedInput, epub, epub->getPath(), finished ? count - 1 : static_cast<int>(currentSpineIndex),
+      finished ? 1 : section->currentPage, finished ? 1 : section->estimatedTotalPages(), true),
       [leaveReader](const ActivityResult&) { leaveReader(); });
 }
 

@@ -23,6 +23,7 @@ constexpr char kHex[] = "0123456789abcdef";
 constexpr char kUploads[] = "https://www.bookfusion.com/calibre-api/v1/uploads/";
 
 std::string encode(const std::string& value) {
+  constexpr char digits[] = "0123456789ABCDEF";
   std::string out;
   for (unsigned char c : value) {
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
@@ -30,8 +31,8 @@ std::string encode(const std::string& value) {
       out += c;
     } else {
       out += '%';
-      out += kHex[c >> 4];
-      out += kHex[c & 15];
+      out += digits[c >> 4];
+      out += digits[c & 15];
     }
   }
   return out;

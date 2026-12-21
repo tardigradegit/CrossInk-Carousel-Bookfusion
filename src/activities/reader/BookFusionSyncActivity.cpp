@@ -34,7 +34,7 @@ void wifiOff() {
 // device does not force an estimated page number into the new chapter.
 BookFusionPosition crossPointToBf(const std::shared_ptr<Epub>& epub, int spine, int page, int total) {
   const int count = epub->getSpineItemsCount();
-  if (spine < 0 || spine >= count || page < 0 || total <= 0 || page >= total) return {};
+  if (spine < 0 || spine >= count || page < 0 || total <= 0 || page > total) return {};
   const float fraction = static_cast<float>(page) / total;
   BookFusionPosition bf;
   bf.percentage = epub->calculateProgress(spine, fraction) * 100.0f;
@@ -72,7 +72,8 @@ void BookFusionSyncActivity::onWifiSelectionComplete(const bool success) {
 void BookFusionSyncActivity::performSync() {
   if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
   if (currentSpineIndex < 0 || currentSpineIndex >= epub->getSpineItemsCount() ||
-      currentPage < 0 || currentPage >= totalPagesInSpine) {
+      currentPage < 0 || totalPagesInSpine <= 0 || currentPage > totalPagesInSpine ||
+      (currentPage == totalPagesInSpine && (!autoSend || currentSpineIndex + 1 != epub->getSpineItemsCount()))) {
     state = SYNC_FAILED;
     statusMessage = tr(STR_BF_OPEN_PAGE);
     requestUpdate();
