@@ -42,13 +42,36 @@
 #include "components/themes/minimal/MinimalTheme.h"
 #include "components/TouchRegistry.h"
 #include "fontIds.h"
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-#include <BookFusionTokenStore.h>
-#include "activities/settings/BookFusionSettingsActivity.h"
-#include "activities/settings/KOReaderSettingsActivity.h"
-#endif
 
 namespace {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+constexpr int kStatsPanelId = 99;
+
+void drawStatsPanel(const GfxRenderer& renderer, const GlobalReadingStats& stats) {
+  const Rect box = LyraCarouselTheme::statsRect(renderer);
+  if (box.height == 0) return;
+  TouchRegistry::getInstance().add(box, kStatsPanelId, TouchRegistry::Item);
+  renderer.drawRoundedRect(box.x, box.y, box.width, box.height, 2, 14, true);
+  const int width = box.width / 3;
+  const int valueHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  const int top = box.y + (box.height - valueHeight - renderer.getLineHeight(SMALL_FONT_ID)) / 2;
+  auto column = [&](int index, const char* value, const char* label) {
+    const int center = box.x + width * index + width / 2;
+    const int w = renderer.getTextWidth(UI_12_FONT_ID, value, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, center - w / 2, top, value, true, EpdFontFamily::BOLD);
+    const auto text = renderer.truncatedText(SMALL_FONT_ID, label, width - 8);
+    renderer.drawText(SMALL_FONT_ID, center - renderer.getTextWidth(SMALL_FONT_ID, text.c_str()) / 2,
+                      top + valueHeight, text.c_str());
+  };
+  char time[24];
+  const unsigned minutes = stats.totalReadingSeconds / 60;
+  snprintf(time, sizeof(time), "%u:%02u", minutes / 60, minutes % 60);
+  column(0, time, tr(STR_HOME_TIME_READ));
+  column(1, std::to_string(stats.totalPagesTurned).c_str(), tr(STR_HOME_PAGES));
+  column(2, std::to_string(stats.completedBooks).c_str(), tr(STR_HOME_FINISHED));
+}
+#endif
+
 constexpr uint32_t CAROUSEL_CACHE_MAGIC = 0x43434152;  // "CCAR"
 // Cached frames contain only carousel artwork. Bump this whenever its
 // rendering changes so stale snapshots are rebuilt after OTA.
@@ -68,10 +91,6 @@ enum class HomeMenuAction {
   ReadingStats,
   Bookmarks,
   FileTransfer,
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  BookFusion,
-  CrossPointSync,
-#endif
   Settings,
 };
 
@@ -83,7 +102,7 @@ struct HomeMenuEntry {
 
 struct HomeMenuEntries {
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  static constexpr int kCapacity = 10;
+  static constexpr int kCapacity = 8;
 #else
   static constexpr int kCapacity = 8;
 #endif
@@ -234,24 +253,11 @@ const char* savedItemsLabel(bool hasBookmarks, bool hasClippings) {
   return tr(STR_BOOKMARKS);
 }
 
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-bool showSyncShortcuts() {
-  return SETTINGS.uiTheme == CrossPointSettings::LYRA_FLOW || SETTINGS.uiTheme == CrossPointSettings::LYRA_CAROUSEL;
-}
-
-void appendSyncShortcuts(HomeMenuEntries& items) {
-  items.push({tr(STR_BF_BROWSE_LIBRARY), Book, HomeMenuAction::BookFusion});
-  items.push({"CrossPoint Sync", BookCheck, HomeMenuAction::CrossPointSync});
-}
-#endif
 
 void appendHomeMenuItems(HomeMenuEntries& items, bool hasPlugins, bool hasReadingStats, bool hasBookmarks,
                          bool hasClippings) {
   items.push({tr(STR_BROWSE_FILES), Folder, HomeMenuAction::BrowseFiles});
   items.push({tr(STR_LIBRARY), Library, HomeMenuAction::Library});
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  if (showSyncShortcuts()) appendSyncShortcuts(items);
-#endif
 
   if (hasPlugins) {
     items.push({tr(STR_PLUGINS), UIIcon::Plugins, HomeMenuAction::Plugins});
@@ -291,9 +297,6 @@ HomeMenuEntries buildMinimalMenuItems(bool hasPlugins, bool hasReadingStats, boo
     items.push({tr(STR_READING_STATS), Chart, HomeMenuAction::ReadingStats});
   }
 
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  appendSyncShortcuts(items);
-#endif
   items.push({tr(STR_FILE_TRANSFER), Transfer, HomeMenuAction::FileTransfer});
   return items;
 }
@@ -530,9 +533,6 @@ int HomeActivity::getMenuItemCount() const {
   if (coverGridUi) return static_cast<int>(recentBooks.size()) + (4 + hasPlugins);
   const auto& metrics = UITheme::getInstance().getMetrics();
   int count = 4;  // File Browser, Library, File transfer, Settings
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  if (showSyncShortcuts()) count += 2;
-#endif
   if (!metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
     count += getVisibleRecentBookCount();
   } else if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
@@ -1077,6 +1077,9 @@ void HomeActivity::updateHighlightedBookContext(const bool allowChapterTitleRead
   }
 
   hasReadingStats =
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+      LyraCarouselTheme::statsRect(renderer).height == 0 &&
+#endif
       SETTINGS.shouldTrackReadingStats() && (hasAnyBookStats(currentBookStats) || hasAnyGlobalStats(globalStats) ||
                                              (showAllDevicesStats && hasAnyGlobalStats(allDevicesGlobalStats)));
 }
@@ -1467,17 +1470,6 @@ void HomeActivity::loop() {
       case HomeMenuAction::FileTransfer:
         onFileTransferOpen();
         break;
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-      case HomeMenuAction::BookFusion:
-        if (BF_TOKEN_STORE.hasToken() && activityManager.restartToBookFusion(false)) return;
-        startActivityForResult(std::make_unique<BookFusionSettingsActivity>(renderer, mappedInput),
-                               [this](const ActivityResult&) { requestUpdate(); });
-        break;
-      case HomeMenuAction::CrossPointSync:
-        startActivityForResult(std::make_unique<KOReaderSettingsActivity>(renderer, mappedInput),
-                               [this](const ActivityResult&) { requestUpdate(); });
-        break;
-#endif
       case HomeMenuAction::Settings:
         onSettingsOpen();
         break;
@@ -1789,6 +1781,12 @@ void HomeActivity::loop() {
         return true;
       }
       if (activate && mappedInput.wasItemTapped(touchedMenuIndex)) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+        if (touchedMenuIndex == kStatsPanelId) {
+          onReadingStatsOpen();
+          return true;
+        }
+#endif
         if (touchedMenuIndex < 0 || touchedMenuIndex >= menuItemCount) return false;
         carouselMenuTouchDownIndex = -1;
         const auto menuItems = buildHomeMenuItems(hasPlugins, hasReadingStats, hasBookmarks, hasClippings);
@@ -2072,6 +2070,9 @@ void HomeActivity::render(RenderLock&&) {
   const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const int homeTop = metrics.homeTopPadding + UITheme::getHeaderRect(renderer, 0).y - metrics.topPadding;
   const auto displayHomeBuffer = [this] {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    drawStatsPanel(renderer, showAllDevicesStats ? allDevicesGlobalStats : globalStats);
+#endif
     renderer.displayBuffer(initialRefreshMode);
     initialRefreshMode = HalDisplay::FAST_REFRESH;
   };

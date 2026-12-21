@@ -58,6 +58,9 @@ class LyraCarouselTheme : public LyraTheme {
                       const std::function<UIIcon(int index)>& rowIcon) const override;
   // Full touch strip used by the carousel menu, including the label below the icons.
   // Home uses this same geometry to consume swipes that start over the menu.
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  static Rect statsRect(const GfxRenderer& renderer);
+#endif
   static Rect buttonMenuTouchRect(const GfxRenderer& renderer, int buttonCount);
   void registerButtonMenuTouchTargets(const GfxRenderer& renderer, int buttonCount) const;
   void drawCarouselBorder(GfxRenderer& renderer, Rect coverRect, const std::vector<RecentBook>& recentBooks,

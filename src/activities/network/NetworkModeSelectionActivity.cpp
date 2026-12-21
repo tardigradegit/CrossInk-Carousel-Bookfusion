@@ -4,6 +4,8 @@
 #include <I18n.h>
 
 #include "BookFusionTokenStore.h"
+#include "activities/settings/BookFusionSettingsActivity.h"
+#include "activities/settings/KOReaderSettingsActivity.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "components/TouchHeaderBackButton.h"
@@ -29,12 +31,15 @@ struct MenuEntry {
   StrId description;
   UIIcon icon;
   MenuSection section;
+  bool syncSetup = false;
 };
 
 // Display order. A section heading precedes the first visible row of its section.
 constexpr MenuEntry MENU_ENTRIES[] = {
     {NetworkMode::BOOKFUSION, StrId::STR_BF_BROWSE_LIBRARY, StrId::STR_BF_LIBRARY_DESC, UIIcon::Library,
      MenuSection::None},
+    {NetworkMode::SYNC_BOOKS, StrId::STR_HOME_SYNC_ACCOUNT, StrId::STR_SYNC_SERVER, UIIcon::Transfer,
+     MenuSection::None, true},
     {NetworkMode::OPDS_BROWSER, StrId::STR_OPDS_BROWSER, StrId::STR_OPDS_SERVERS, UIIcon::Opds, MenuSection::None},
     {NetworkMode::JOIN_NETWORK, StrId::STR_JOIN_NETWORK, StrId::STR_JOIN_DESC, UIIcon::Wifi, MenuSection::None},
     {NetworkMode::CONNECT_CALIBRE, StrId::STR_CALIBRE_WIRELESS, StrId::STR_CALIBRE_DESC, UIIcon::Library,
@@ -60,8 +65,6 @@ static_assert(MENU_ENTRY_COUNT <= NetworkModeSelectionActivity::MAX_MENU_ROWS, "
 
 bool entryVisible(const NetworkMode mode) {
   switch (mode) {
-    case NetworkMode::BOOKFUSION:
-      return BF_TOKEN_STORE.hasToken();
     case NetworkMode::NEARBY_STATS_SYNC:
       return SETTINGS.shouldTrackReadingStats();
     case NetworkMode::SYNC_READING_STATS:
@@ -87,7 +90,7 @@ void NetworkModeSelectionActivity::buildMenu() {
   MenuSection previous = MenuSection::None;
   for (int i = 0; i < MENU_ENTRY_COUNT; ++i) {
     const auto& entry = MENU_ENTRIES[i];
-    if (!entryVisible(entry.mode)) continue;
+    if (!entry.syncSetup && !entryVisible(entry.mode)) continue;
     if (entry.section != MenuSection::None && entry.section != previous) ++listCount;  // heading row
     previous = entry.section;
     menuEntries[menuCount] = static_cast<uint8_t>(i);
@@ -102,7 +105,19 @@ int NetworkModeSelectionActivity::listIndexForMenuIndex(const int menuIndex) con
 }
 
 void NetworkModeSelectionActivity::selectCurrent() {
-  if (selectedIndex >= 0 && selectedIndex < menuCount) onModeSelected(MENU_ENTRIES[menuEntries[selectedIndex]].mode);
+  if (selectedIndex < 0 || selectedIndex >= menuCount) return;
+  const auto& entry = MENU_ENTRIES[menuEntries[selectedIndex]];
+  auto refresh = [this](const ActivityResult&) {
+    buildMenu();
+    requestUpdate();
+  };
+  if (entry.syncSetup) {
+    startActivityForResult(std::make_unique<KOReaderSettingsActivity>(renderer, mappedInput), refresh);
+  } else if (entry.mode == NetworkMode::BOOKFUSION && !BF_TOKEN_STORE.hasToken()) {
+    startActivityForResult(std::make_unique<BookFusionSettingsActivity>(renderer, mappedInput), refresh);
+  } else {
+    onModeSelected(entry.mode);
+  }
 }
 
 void NetworkModeSelectionActivity::onRowEvent(const fui::ActionEvent& event, void* user) {

@@ -1,4 +1,5 @@
 #include "LyraCarouselTheme.h"
+#include "CrossPointSettings.h"
 
 #include <Bitmap.h>
 #include <GfxRenderer.h>
@@ -94,7 +95,8 @@ struct MenuLayoutMetrics {
 // Keep the grid clear of the 660px artwork tile and the status header.
 Rect plusMenuArea(const GfxRenderer& renderer) {
   const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const int top = safe.y + 720;
+  const int statsHeight = LyraCarouselTheme::statsRect(renderer).height;
+  const int top = safe.y + 720 + (statsHeight ? statsHeight + 10 : 0);
   return Rect{safe.x + 28, top, safe.width - 56, safe.y + safe.height - top - 12};
 }
 
@@ -627,7 +629,7 @@ void LyraCarouselTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int but
   if (buttonCount <= 0) return;
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   const Rect area = plusMenuArea(renderer);
-  if (area.height >= 400 && area.width >= 520 && buttonCount <= 10) {
+  if (area.height >= 240 && area.width >= 520 && buttonCount <= 7) {
     for (int i = 0; i < buttonCount; ++i) {
       const Rect box = plusMenuButton(area, buttonCount, i);
       TouchRegistry::getInstance().add(box, i, TouchRegistry::Item);
@@ -710,11 +712,22 @@ void LyraCarouselTheme::registerButtonMenuTouchTargets(const GfxRenderer& render
   }
 }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+Rect LyraCarouselTheme::statsRect(const GfxRenderer& renderer) {
+  if (!SETTINGS.shouldTrackReadingStats() ||
+      (SETTINGS.uiTheme != CrossPointSettings::LYRA_FLOW && SETTINGS.uiTheme != CrossPointSettings::LYRA_CAROUSEL))
+    return {};
+  const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  if (safe.width < 576 || safe.height < 1100) return {};
+  return Rect{safe.x + 28, safe.y + 720, safe.width - 56, 116};
+}
+#endif
+
 Rect LyraCarouselTheme::buttonMenuTouchRect(const GfxRenderer& renderer, const int buttonCount) {
   if (buttonCount <= 0) return Rect{0, 0, 0, 0};
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   const Rect area = plusMenuArea(renderer);
-  if (area.height >= 400 && area.width >= 520 && buttonCount <= 10) return area;
+  if (area.height >= 240 && area.width >= 520 && buttonCount <= 7) return area;
 #endif
   const MenuLayoutMetrics metrics = computeMenuLayout(renderer, buttonCount);
   return Rect{metrics.x, metrics.labelY, metrics.width, metrics.rowY + metrics.tileH - metrics.labelY};
