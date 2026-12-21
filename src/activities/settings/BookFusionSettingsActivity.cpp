@@ -76,12 +76,13 @@ void BookFusionSettingsActivity::handleSelection() {
     BF_TOKEN_STORE.setAutoSend(!BF_TOKEN_STORE.sendOnClose());
     requestUpdate();
   } else if (selectedIndex == KEY_INDEX && BF_TOKEN_STORE.hasToken()) {
-    startActivityForResult(std::make_unique<KeyboardEntryActivity>(
-        renderer, mappedInput, tr(STR_BF_UPLOAD_KEY), "", 128, InputType::Password),
-        [this](const ActivityResult& result) {
-          if (!result.isCancelled) BF_TOKEN_STORE.setUploadKey(std::get<KeyboardResult>(result.data).text);
-          requestUpdate();
-        });
+    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_BF_UPLOAD_KEY), "",
+                                                                   128, InputType::Password),
+                           [this](const ActivityResult& result) {
+                             if (!result.isCancelled)
+                               BF_TOKEN_STORE.setUploadKey(std::get<KeyboardResult>(result.data).text);
+                             requestUpdate();
+                           });
   } else if (selectedIndex == BROWSE_INDEX) {
     if (BF_TOKEN_STORE.hasToken()) {
       startActivityForResult(std::make_unique<BookFusionBrowserActivity>(renderer, mappedInput),
@@ -116,8 +117,8 @@ void BookFusionSettingsActivity::render(RenderLock&&) {
           return BF_TOKEN_STORE.hasToken() ? std::string(tr(STR_BF_LINKED)) : std::string(tr(STR_BF_NOT_LINKED));
         }
         if (!BF_TOKEN_STORE.hasToken() && index >= BROWSE_INDEX) return tr(STR_BF_NOT_LINKED);
-        if (index == AUTO_INDEX) return tr(BF_TOKEN_STORE.sendOnClose() ? STR_ON : STR_OFF);
-        if (index == KEY_INDEX) return tr(BF_TOKEN_STORE.getUploadKey().empty() ? STR_OFF : STR_ON);
+        if (index == AUTO_INDEX) return (BF_TOKEN_STORE.sendOnClose() ? tr(STR_ON) : tr(STR_OFF));
+        if (index == KEY_INDEX) return (BF_TOKEN_STORE.getUploadKey().empty() ? tr(STR_OFF) : tr(STR_ON));
         return "";
       },
       true);

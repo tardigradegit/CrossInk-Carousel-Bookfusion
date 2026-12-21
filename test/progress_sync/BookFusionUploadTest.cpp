@@ -1,6 +1,7 @@
-#include <gtest/gtest.h>
-#include <esp_http_client.h>
 #include <HalStorage.h>
+#include <esp_http_client.h>
+#include <gtest/gtest.h>
+
 #include "../../src/network/BookFusionUpload.h"
 
 namespace {

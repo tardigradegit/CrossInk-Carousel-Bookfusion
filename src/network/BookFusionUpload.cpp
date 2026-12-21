@@ -26,8 +26,8 @@ std::string encode(const std::string& value) {
   constexpr char digits[] = "0123456789ABCDEF";
   std::string out;
   for (unsigned char c : value) {
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-        c == '-' || c == '_' || c == '.' || c == '~') {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+        c == '.' || c == '~') {
       out += c;
     } else {
       out += '%';
@@ -93,7 +93,8 @@ struct Post {
 int form(const char* step, const std::string& auth, const std::string& body, JsonDocument& response) {
   Post post;
   if (!post.open(std::string(kUploads) + step, "application/x-www-form-urlencoded", body.size(), auth) ||
-      !post.write(body.data(), body.size())) return -1;
+      !post.write(body.data(), body.size()))
+    return -1;
   const int status = post.status();
   if (status != 201) return status;
   std::string json;
@@ -113,7 +114,8 @@ bool sendFile(const std::string& url, JsonObject params, const std::string& path
   if (url.compare(0, 8, "https://") != 0 || url.size() > 4096) return false;
   const std::string host = url.substr(8, url.find('/', 8) - 8);
   if (host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos ||
-      (host.size() <= 14 || host.compare(host.size() - 14, 14, ".amazonaws.com") != 0)) return false;
+      (host.size() <= 14 || host.compare(host.size() - 14, 14, ".amazonaws.com") != 0))
+    return false;
   const std::string boundary = "----CrossInk" + std::to_string(esp_random()) + std::to_string(esp_random());
   std::string prefix;
   for (JsonPair param : params) {
@@ -134,7 +136,8 @@ bool sendFile(const std::string& url, JsonObject params, const std::string& path
   if (!Storage.openFileForRead("BF", path.c_str(), file) || file.fileSize64() != size) return false;
   Post upload;
   if (!upload.open(url, "multipart/form-data; boundary=" + boundary, prefix.size() + size + suffix.size()) ||
-      !upload.write(prefix.data(), prefix.size())) return false;
+      !upload.write(prefix.data(), prefix.size()))
+    return false;
   while (size) {
     const size_t count = std::min(size, kChunk);
     if (file.read(buf, count) != int(count) || !upload.write(reinterpret_cast<char*>(buf), count)) return false;
@@ -163,8 +166,8 @@ Result send(const std::string& path, const std::string& title, const std::string
   file.close();
   const std::string digest = hash.finish();
   const std::string metadata = title + author;
-  if (digest.empty() || !hash.start() ||
-      !hash.add(reinterpret_cast<const uint8_t*>(metadata.data()), metadata.size())) return Failed;
+  if (digest.empty() || !hash.start() || !hash.add(reinterpret_cast<const uint8_t*>(metadata.data()), metadata.size()))
+    return Failed;
   const std::string metaDigest = hash.finish();
   if (metaDigest.empty()) return Failed;
   const std::string auth = std::string("Basic ") + base64::encode((apiKey + ":").c_str()).c_str();

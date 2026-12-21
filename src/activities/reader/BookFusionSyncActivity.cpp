@@ -3,6 +3,7 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <TrustedTime.h>
 #include <WiFi.h>
 
 #include <algorithm>
@@ -15,12 +16,11 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/BookFusionBrowserActivity.h"
 #include "activities/util/ConfirmationActivity.h"
-#include "network/BookFusionUpload.h"
-#include "components/TouchRegistry.h"
 #include "components/TouchHeaderBackButton.h"
-#include <TrustedTime.h>
+#include "components/TouchRegistry.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BookFusionUpload.h"
 
 namespace {
 void wifiOff() {
@@ -59,7 +59,7 @@ void BookFusionSyncActivity::onWifiSelectionComplete(const bool success) {
   {
     RenderLock lock(*this);
     state = SYNCING;
-    statusMessage = tr(fileUpload ? STR_BF_UPLOADING_FILE : STR_FETCH_PROGRESS);
+    statusMessage = (fileUpload ? tr(STR_BF_UPLOADING_FILE) : tr(STR_FETCH_PROGRESS));
   }
   requestUpdateAndWait();
 
@@ -71,8 +71,8 @@ void BookFusionSyncActivity::onWifiSelectionComplete(const bool success) {
 
 void BookFusionSyncActivity::performSync() {
   if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
-  if (currentSpineIndex < 0 || currentSpineIndex >= epub->getSpineItemsCount() ||
-      currentPage < 0 || totalPagesInSpine <= 0 || currentPage > totalPagesInSpine ||
+  if (currentSpineIndex < 0 || currentSpineIndex >= epub->getSpineItemsCount() || currentPage < 0 ||
+      totalPagesInSpine <= 0 || currentPage > totalPagesInSpine ||
       (currentPage == totalPagesInSpine && (!autoSend || currentSpineIndex + 1 != epub->getSpineItemsCount()))) {
     state = SYNC_FAILED;
     statusMessage = tr(STR_BF_OPEN_PAGE);
@@ -85,8 +85,8 @@ void BookFusionSyncActivity::performSync() {
   if (result == BookFusionSyncClient::OK) {
     remoteSpine = remotePosition.chapterIndex;
     remoteFraction = remotePosition.pagePositionInBook * epub->getSpineItemsCount() - remoteSpine;
-    if (remoteSpine < 0 || remoteSpine >= epub->getSpineItemsCount() ||
-        remoteFraction < -0.001f || remoteFraction > 1.001f) {
+    if (remoteSpine < 0 || remoteSpine >= epub->getSpineItemsCount() || remoteFraction < -0.001f ||
+        remoteFraction > 1.001f) {
       state = SYNC_FAILED;
       statusMessage = tr(STR_BF_EDITION);
       requestUpdate();
@@ -204,30 +204,39 @@ void BookFusionSyncActivity::chooseBookAction(int option) {
     requestUpdate();
     return;
   }
-  startActivityForResult(std::make_unique<ConfirmationActivity>(renderer, mappedInput,
-      tr(STR_BF_UPLOAD_FILE), epub->getTitle()), [this](const ActivityResult& result) {
-    if (result.isCancelled) {
-      requestUpdate();
-      return;
-    }
-    fileUpload = true;
-    connect();
-  });
+  startActivityForResult(
+      std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_BF_UPLOAD_FILE), epub->getTitle()),
+      [this](const ActivityResult& result) {
+        if (result.isCancelled) {
+          requestUpdate();
+          return;
+        }
+        fileUpload = true;
+        connect();
+      });
 }
 
 void BookFusionSyncActivity::uploadFile() {
   if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
-  const auto result = BookFusionUpload::send(epubPath, epub->getTitle(), epub->getAuthor(),
-                                             BF_TOKEN_STORE.getUploadKey());
+  const auto result =
+      BookFusionUpload::send(epubPath, epub->getTitle(), epub->getAuthor(), BF_TOKEN_STORE.getUploadKey());
   wifiOff();
   {
     RenderLock lock(*this);
     state = (result == BookFusionUpload::Sent || result == BookFusionUpload::Rejected) ? FILE_SENT : SYNC_FAILED;
     switch (result) {
-      case BookFusionUpload::Sent: statusMessage = tr(STR_BF_FILE_SENT); break;
-      case BookFusionUpload::Rejected: statusMessage = tr(STR_BF_REJECTED); break;
-      case BookFusionUpload::AuthError: statusMessage = tr(STR_BF_BAD_KEY); break;
-      default: statusMessage = tr(STR_BF_FILE_FAILED); break;
+      case BookFusionUpload::Sent:
+        statusMessage = tr(STR_BF_FILE_SENT);
+        break;
+      case BookFusionUpload::Rejected:
+        statusMessage = tr(STR_BF_REJECTED);
+        break;
+      case BookFusionUpload::AuthError:
+        statusMessage = tr(STR_BF_BAD_KEY);
+        break;
+      default:
+        statusMessage = tr(STR_BF_FILE_FAILED);
+        break;
     }
   }
   requestUpdate();
@@ -255,13 +264,15 @@ void BookFusionSyncActivity::render(RenderLock&&) {
   renderer.clearScreen();
   const int row = renderer.getLineHeight(UI_10_FONT_ID) + 5;
   if (mappedInput.hasTouch()) {
-    TouchHeaderBackButton::draw(renderer, TouchHeaderBackButton::headerRect(renderer, mappedInput), tr(STR_BF_SYNC), false);
+    TouchHeaderBackButton::draw(renderer, TouchHeaderBackButton::headerRect(renderer, mappedInput), tr(STR_BF_SYNC),
+                                false);
   } else {
     renderer.drawCenteredText(UI_12_FONT_ID, 15, tr(STR_BF_SYNC), true, EpdFontFamily::BOLD);
   }
 
   if (state == NO_TOKEN) {
-    renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) - row, tr(STR_BF_NO_TOKEN_MSG), true, EpdFontFamily::BOLD);
+    renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) - row, tr(STR_BF_NO_TOKEN_MSG), true,
+                              EpdFontFamily::BOLD);
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) + 10, tr(STR_BF_SETUP_HINT));
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -275,7 +286,7 @@ void BookFusionSyncActivity::render(RenderLock&&) {
       const Rect box{20, top + 90 * i, pageWidth - 40, 78};
       renderer.drawRoundedRect(box.x, box.y, box.width, box.height, selectedOption == i ? 4 : 1, 12, true);
       renderer.drawCenteredText(UI_10_FONT_ID, box.y + (box.height - row) / 2,
-                                tr(i == 0 ? STR_BF_LINK_BOOK : STR_BF_UPLOAD_FILE));
+                                (i == 0 ? tr(STR_BF_LINK_BOOK) : tr(STR_BF_UPLOAD_FILE)));
       TouchRegistry::getInstance().add(box, i, TouchRegistry::Item);
     }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
@@ -296,9 +307,9 @@ void BookFusionSyncActivity::render(RenderLock&&) {
 
     const int remoteTocIndex = epub->getTocIndexForSpineIndex(remoteSpine);
     const int localTocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
-    const std::string remoteChapter =
-        (remoteTocIndex >= 0) ? epub->getTocItem(remoteTocIndex).title
-                              : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(remoteSpine + 1));
+    const std::string remoteChapter = (remoteTocIndex >= 0)
+                                          ? epub->getTocItem(remoteTocIndex).title
+                                          : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(remoteSpine + 1));
     const std::string localChapter =
         (localTocIndex >= 0) ? epub->getTocItem(localTocIndex).title
                              : (std::string(tr(STR_SECTION_PREFIX)) + std::to_string(currentSpineIndex + 1));
@@ -376,7 +387,8 @@ void BookFusionSyncActivity::render(RenderLock&&) {
   }
 
   if (state == SYNC_FAILED) {
-    renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) - row, tr(STR_SYNC_FAILED_MSG), true, EpdFontFamily::BOLD);
+    renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) - row, tr(STR_SYNC_FAILED_MSG), true,
+                              EpdFontFamily::BOLD);
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) + 10, statusMessage.c_str());
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

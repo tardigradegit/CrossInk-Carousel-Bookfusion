@@ -18,9 +18,9 @@
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
 #include "activities/ActivityManager.h"
-#include "activities/util/KeyboardEntryActivity.h"
-#include "activities/util/ConfirmationActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "activities/util/ConfirmationActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -97,19 +97,20 @@ void BookFusionBrowserActivity::queuePage(int page, std::string term) {
 }
 
 void BookFusionBrowserActivity::openSearch() {
-  startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), query, 80),
-                         [this](const ActivityResult& result) {
-    if (result.isCancelled) {
-      requestUpdate();
-      return;
-    }
-    auto term = std::get<KeyboardResult>(result.data).text;
-    const auto first = term.find_first_not_of(" ");
-    term = first == std::string::npos ? "" : term.substr(first, term.find_last_not_of(" ") - first + 1);
-    if (query.empty()) browsePage = currentPage;
-    const int page = term.empty() ? browsePage : 1;
-    queuePage(page, std::move(term));
-  });
+  startActivityForResult(
+      std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), query, 80),
+      [this](const ActivityResult& result) {
+        if (result.isCancelled) {
+          requestUpdate();
+          return;
+        }
+        auto term = std::get<KeyboardResult>(result.data).text;
+        const auto first = term.find_first_not_of(" ");
+        term = first == std::string::npos ? "" : term.substr(first, term.find_last_not_of(" ") - first + 1);
+        if (query.empty()) browsePage = currentPage;
+        const int page = term.empty() ? browsePage : 1;
+        queuePage(page, std::move(term));
+      });
 }
 
 void BookFusionBrowserActivity::loadPage(int page) {
@@ -140,8 +141,9 @@ void BookFusionBrowserActivity::loadPage(int page) {
     err = BookFusionSyncClient::searchBooks(page, searchResult, query);
   }
 
-  if (!query.empty() && (err == BookFusionSyncClient::NOT_FOUND ||
-                         (err == BookFusionSyncClient::OK && searchResult.count == 0)) && searchResult.hasMore) {
+  if (!query.empty() &&
+      (err == BookFusionSyncClient::NOT_FOUND || (err == BookFusionSyncClient::OK && searchResult.count == 0)) &&
+      searchResult.hasMore) {
     // Yield to the input loop between HTTPS requests so Back can stop a scan.
     RenderLock lock(*this);
     scanPage = page + 1;
@@ -202,17 +204,17 @@ void BookFusionBrowserActivity::confirmLink(int index) {
   const auto& book = searchResult.books[index];
   const std::string label = std::string(book.title) + " " + book.authors;
   startActivityForResult(std::make_unique<ConfirmationActivity>(renderer, mappedInput, tr(STR_BF_LINK_BOOK), label),
-      [this, id = book.id](const ActivityResult& result) {
-        if (result.isCancelled) {
-          requestUpdate();
-        } else if (BookFusionBookIdStore::saveBookId(linkPath.c_str(), id)) {
-          finish();
-        } else {
-          state = ERROR;
-          strlcpy(errorMsg, tr(STR_BF_LINK_FAILED), sizeof(errorMsg));
-          requestUpdate();
-        }
-      });
+                         [this, id = book.id](const ActivityResult& result) {
+                           if (result.isCancelled) {
+                             requestUpdate();
+                           } else if (BookFusionBookIdStore::saveBookId(linkPath.c_str(), id)) {
+                             finish();
+                           } else {
+                             state = ERROR;
+                             strlcpy(errorMsg, tr(STR_BF_LINK_FAILED), sizeof(errorMsg));
+                             requestUpdate();
+                           }
+                         });
 }
 
 void BookFusionBrowserActivity::startDownload(int bookIndex) {
@@ -370,8 +372,7 @@ void BookFusionBrowserActivity::loop() {
 
   if (state == DOWNLOAD_COMPLETE) {
     int x, y;
-    if (mappedInput.wasScreenTapped(x, y) ||
-        mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+    if (mappedInput.wasScreenTapped(x, y) || mappedInput.wasReleased(MappedInputManager::Button::Back) ||
         mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       {
         RenderLock lock(*this);
@@ -389,9 +390,8 @@ void BookFusionBrowserActivity::loop() {
     // pass. Never re-arm from render(), a selection change or a download.
     if (cleanupPending) {
       int tx, ty;
-      if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() ||
-          mappedInput.wasScreenTouchDown(tx, ty) || mappedInput.isScreenTouchHeld(tx, ty) ||
-          mappedInput.wasScreenTouchReleased()) {
+      if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased() || mappedInput.wasScreenTouchDown(tx, ty) ||
+          mappedInput.isScreenTouchHeld(tx, ty) || mappedInput.wasScreenTouchReleased()) {
         cleanupPending = false;
       } else if (millis() - resultsShownAt >= 3000) {
         cleanupPending = false;
@@ -422,8 +422,7 @@ void BookFusionBrowserActivity::loop() {
     int x, y;
     if (mappedInput.wasScreenTapped(x, y)) {
       const Rect area = libraryRows(renderer, mappedInput);
-      if (x >= 0 && x < area.width && y >= area.y && y < area.y + area.height)
-        tapped = (y - area.y) / rowHeight(area);
+      if (x >= 0 && x < area.width && y >= area.y && y < area.y + area.height) tapped = (y - area.y) / rowHeight(area);
     }
     const bool tappedRow = tapped >= 0 && tapped < totalItems;
     if (tappedRow) selectedIndex = tapped;
@@ -472,9 +471,11 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
 
   const auto header = TouchHeaderBackButton::headerRect(renderer, mappedInput);
   if (mappedInput.hasTouch())
-    TouchHeaderBackButton::draw(renderer, header, tr(linkPath.empty() ? STR_BF_BROWSE_LIBRARY : STR_BF_LINK_BOOK), false);
+    TouchHeaderBackButton::draw(renderer, header, (linkPath.empty() ? tr(STR_BF_BROWSE_LIBRARY) : tr(STR_BF_LINK_BOOK)),
+                                false);
   else
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(linkPath.empty() ? STR_BF_BROWSE_LIBRARY : STR_BF_LINK_BOOK));
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight},
+                   (linkPath.empty() ? tr(STR_BF_BROWSE_LIBRARY) : tr(STR_BF_LINK_BOOK)));
 
   if (state == WIFI_SELECTION || state == LOADING) {
     if (query.empty()) {
@@ -517,8 +518,8 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
   }
 
   if (state == DOWNLOAD_COMPLETE) {
-    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - renderer.getLineHeight(UI_10_FONT_ID), tr(STR_BF_DOWNLOAD_COMPLETE), true,
-                              EpdFontFamily::BOLD);
+    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - renderer.getLineHeight(UI_10_FONT_ID),
+                              tr(STR_BF_DOWNLOAD_COMPLETE), true, EpdFontFamily::BOLD);
     const int maxWidth = pageWidth - 40;
     auto title = renderer.truncatedText(UI_10_FONT_ID, downloadTitle, maxWidth);
     renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + 15, title.c_str());
@@ -546,16 +547,16 @@ void BookFusionBrowserActivity::render(RenderLock&&) {
       label = book.title;
       if (book.authors[0]) label += std::string(" — ") + book.authors;
     }
-    if (selectedIndex == i)
-      renderer.drawRoundedRect(12, top + 2, area.width - 24, height - 4, 2, 12, true);
+    if (selectedIndex == i) renderer.drawRoundedRect(12, top + 2, area.width - 24, height - 4, 2, 12, true);
     const auto text = renderer.truncatedText(UI_10_FONT_ID, label.c_str(), area.width - 64);
     renderer.drawText(UI_10_FONT_ID, 32, top + (height - line) / 2, text.c_str());
   }
-  if (!searchResult.count)
-    renderer.drawCenteredText(UI_10_FONT_ID, area.y + height + 16, tr(STR_LIBRARY_NO_RESULTS));
+  if (!searchResult.count) renderer.drawCenteredText(UI_10_FONT_ID, area.y + height + 16, tr(STR_LIBRARY_NO_RESULTS));
 
-  const char* confirmLabel = selectedIndex == 0 ? tr(STR_SEARCH) :
-                             selectedIndex > searchResult.count ? tr(STR_OPEN) : tr(linkPath.empty() ? STR_DOWNLOAD : STR_BF_LINK_BOOK);
+  const char* confirmLabel = selectedIndex == 0 ? tr(STR_SEARCH)
+                             : selectedIndex > searchResult.count
+                                 ? tr(STR_OPEN)
+                                 : (linkPath.empty() ? tr(STR_DOWNLOAD) : tr(STR_BF_LINK_BOOK));
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(refreshResults ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
