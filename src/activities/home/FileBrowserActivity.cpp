@@ -658,15 +658,7 @@ void FileBrowserActivity::pinSleepFavorite(const std::string& fullPath) {
   }
   LOG_INF("FileBrowser", "Pinned favorite sleep image: %s", fullPath.c_str());
 
-  // PNG sleep images only render in Page Overlay mode, so make selecting one
-  // from the File Browser immediately usable.
-  if (FsHelpers::hasPngExtension(fullPath) && SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::OVERLAY &&
-      SETTINGS.sleepScreen != CrossPointSettings::COVER_OVERLAY) {
-    SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::OVERLAY;
-    if (!SETTINGS.saveToFile()) {
-      LOG_ERR("FileBrowser", "Failed to save Page Overlay mode for PNG sleep image");
-    }
-  }
+  SETTINGS.useCustomSleepImage();
   requestUpdate();
 }
 
@@ -703,6 +695,7 @@ void FileBrowserActivity::setPreferredSleepFolder(const std::string& fullPath) {
     LOG_ERR("FileBrowser", "Failed to save preferred sleep folder path: %s", normalizedPath.c_str());
     return;
   }
+  if (!nextPath.empty()) SETTINGS.useCustomSleepImage();
   LOG_INF("FileBrowser", "Preferred sleep folder set to: %s", nextPath.empty() ? "<default>" : nextPath.c_str());
   requestUpdate();
 }
@@ -915,17 +908,7 @@ void FileBrowserActivity::showFileActionMenu(const std::string& entry, bool igno
             return;
           }
           case FileBrowserAction::PinFavorite:
-            if (FsHelpers::hasPngExtension(fullPath)) {
-              startActivityForResult(
-                  std::make_unique<ConfirmationActivity>(renderer, mappedInput, "", tr(STR_PIN_PNG_WARNING)),
-                  [this, fullPath](const ActivityResult& confirmation) {
-                    if (!confirmation.isCancelled) {
-                      pinSleepFavorite(fullPath);
-                    }
-                  });
-            } else {
-              pinSleepFavorite(fullPath);
-            }
+            pinSleepFavorite(fullPath);
             return;
           case FileBrowserAction::UnpinFavorite:
             unpinSleepFavorite();

@@ -14,8 +14,9 @@ jobs:
       - run: cmake -S test -B build
       - run: |
           cmake --build build -j 4 --target BookFusionClientTest ReaderDrawerModelTest ProgressSyncTest PreparedProgressTest ClippingSyncTest
-          cmake --build build -j 4 --target SyncFilesTest SyncIdsTest SyncParkedTest SyncPendingTest ProgressSlotsTest
+          cmake --build build -j 4 --target SyncFilesTest SyncIdsTest SyncParkedTest SyncPendingTest ProgressSlotsTest SleepImageDeckTest
       - run: |
+          build/sleep_image_deck/SleepImageDeckTest
           build/progress_sync/BookFusionClientTest
           build/reader_drawer_model/ReaderDrawerModelTest
           build/progress_sync/ProgressSyncTest

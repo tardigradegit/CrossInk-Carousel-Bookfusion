@@ -277,11 +277,6 @@ void BmpViewerActivity::onExit() {
 
 void BmpViewerActivity::confirmSetSleepCover() {
   std::string subject = imageDisplayName(filePath);
-  if (FsHelpers::hasPngExtension(filePath) && SETTINGS.sleepScreen != CrossPointSettings::OVERLAY &&
-      SETTINGS.sleepScreen != CrossPointSettings::COVER_OVERLAY) {
-    subject += "\n";
-    subject += tr(STR_PIN_PNG_WARNING);
-  }
   auto confirmation =
       makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_SET_SLEEP_COVER_CONFIRM), subject);
   if (!confirmation) {
@@ -306,19 +301,7 @@ void BmpViewerActivity::doSetSleepCover() {
   if (APP_STATE.saveToFile()) {
     LOG_INF("BmpViewer", "Pinned favorite sleep image: %s", filePath.c_str());
 
-    // PNG covers render in the overlay sleep modes; other modes silently skip them (see
-    // selectPinnedSleepImage() in SleepActivity.cpp), so switch the setting for the user.
-    if (FsHelpers::hasPngExtension(filePath) &&
-        SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::OVERLAY &&
-        SETTINGS.sleepScreen != CrossPointSettings::COVER_OVERLAY) {
-      SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::OVERLAY;
-      if (SETTINGS.saveToFile()) {
-        LOG_INF("BmpViewer", "Switched sleep wallpaper mode to Page Overlay for PNG cover");
-      } else {
-        LOG_ERR("BmpViewer", "Failed to save sleep wallpaper mode after setting PNG cover");
-      }
-    }
-
+    SETTINGS.useCustomSleepImage();
     GUI.drawPopup(renderer, tr(STR_DONE));
   } else {
     LOG_ERR("BmpViewer", "Failed to save favorite sleep image path: %s", filePath.c_str());

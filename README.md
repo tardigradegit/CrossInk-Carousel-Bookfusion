@@ -6,6 +6,12 @@ Firmware for the **Metalio E-INK4 Plus** based on [CrossInk 2.0.0](https://githu
 
 The Plus uses larger UI fonts. Choose **Settings → Display → UI Scale → Large** for bigger text in supported menus. Book font size remains independent.
 
+## Plus sleep wallpaper
+
+Put PNG or BMP files directly in `/Pictures` on the SD card. Eject the drive and wait for Home before unplugging. Under **Settings → Display → Sleep Screen → Wallpaper**, choose **Custom** for pictures or **Cover + Custom** for a book cover while reading and pictures from Home. Disable **Quick Resume on Timeout** to see wallpaper on idle sleep too.
+
+Pinned images and selected sleep folders take priority. By default the reader tries `/.sleep` or `/sleep`, then `/sleep.bmp` and `/sleep.png`, then `/Pictures`. Use a dedicated sleep folder if you want to limit which images appear.
+
 ## Finding the carousel
 
 A quote on Home means the Minimal theme has no recent book. On the Plus in portrait, tap **Settings → Display → UI Theme → Flow** for the carousel. In Minimal you can also swipe down for Settings, up for Menu, or right for Browse (Library if swapped). Opening a book adds it to your recent books. With one recent book, Flow puts the cover beside its title and Read button. Lyra Carousel keeps the cover centered. With more books, Flow uses your three- or five-cover setting. Flow shows labeled shortcuts underneath the carousel in portrait. Tap a side cover to bring it to the center, then tap the center book to read.

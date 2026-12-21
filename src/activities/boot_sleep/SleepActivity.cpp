@@ -2,6 +2,7 @@
 
 #include <BitmapHelpers.h>
 #include <BmpToBmpConverter.h>
+#include <PngToBmpConverter.h>
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -328,7 +329,6 @@ std::string loadChapterTitleForPath(const std::string& path) {
 
 enum class OverlayDrawResult : uint8_t { NotFound, Drawn, Failed };
 
-enum class SleepImageMode : uint8_t { Custom, Overlay };
 
 struct SleepImageSelection {
   std::string path;
@@ -416,13 +416,7 @@ bool resolvePreferredSleepDirectory(std::string& sleepDir) {
          folderExists(defaultSleepDir);
 }
 
-bool openPreferredSleepDirectory(FsFile& dir, std::string& sleepDir) {
-  if (!resolvePreferredSleepDirectory(sleepDir)) return false;
-
-  return tryOpenSleepDirectory(dir, sleepDir, sleepDir);
-}
-
-bool selectPinnedSleepImage(SleepImageMode mode, SleepImageSelection& selection) {
+bool selectPinnedSleepImage(SleepImageSelection& selection) {
   const std::string& favorite = APP_STATE.favoriteSleepImagePath;
   if (favorite.empty()) {
     return false;
@@ -440,30 +434,24 @@ bool selectPinnedSleepImage(SleepImageMode mode, SleepImageSelection& selection)
   }
 
   if (isPngSleepImagePath(favorite)) {
-    if (mode == SleepImageMode::Overlay) {
-      selection.path = favorite;
-      selection.isPng = true;
-      return true;
-    }
-
-    LOG_INF("SLP", "Pinned PNG sleep image requires Page Overlay mode, falling back: %s", favorite.c_str());
-    return false;
+    selection.path = favorite;
+    selection.isPng = true;
+    return true;
   }
 
   LOG_ERR("SLP", "Pinned sleep image has unsupported extension: %s", favorite.c_str());
   return false;
 }
 
-bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection, bool validateBmpHeaders = false,
-                            bool bmpOnly = false) {
+bool selectRandomSleepImage(SleepImageSelection& selection, bool validateBmpHeaders = false,
+                            bool bmpOnly = false, std::string sleepDir = {}) {
   selection.rotation = {};
   FsFile dir;
-  std::string sleepDir;
-  if (!resolvePreferredSleepDirectory(sleepDir)) return false;
+  if (sleepDir.empty() && !resolvePreferredSleepDirectory(sleepDir)) return false;
 
-  const bool allowPng = mode == SleepImageMode::Overlay && !bmpOnly;
+  const bool allowPng = !bmpOnly;
   ImageFolderIndex::Selection indexedSelection;
-  if (ImageFolderIndex::selectShuffled(sleepDir, mode == SleepImageMode::Overlay, validateBmpHeaders, indexedSelection,
+  if (ImageFolderIndex::selectShuffled(sleepDir, true, validateBmpHeaders, indexedSelection,
                                        bmpOnly)) {
     selection.path = std::move(indexedSelection.path);
     selection.isPng = indexedSelection.isPng;
@@ -477,7 +465,7 @@ bool selectRandomSleepImage(SleepImageMode mode, SleepImageSelection& selection,
 
   // Cache creation is best-effort. Reopen the directory only for the legacy
   // reservoir fallback when the cache could not be loaded or written.
-  if (!openPreferredSleepDirectory(dir, sleepDir)) return false;
+  if (!tryOpenSleepDirectory(dir, sleepDir, sleepDir)) return false;
 
   // Keep one reservoir for every candidate and one that excludes recent images.
   // This avoids holding the whole directory in RAM or opening every BMP just to
@@ -679,7 +667,7 @@ bool SleepActivity::rendersBeforeExit() const {
   }
 }
 
-bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
+bool SleepActivity::renderCustomSleepImage(const std::string& path) const {
   FsFile file;
   if (!Storage.openFileForRead("SLP", path, file)) {
     LOG_ERR("SLP", "Failed to open custom sleep image: %s", path.c_str());
@@ -703,13 +691,17 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
   if (!Storage.exists(cachePath.c_str())) {
     const std::string tmpPath = cachePath + ".tmp";
     FsFile out;
-    bool ok = Storage.openFileForWrite("SLP", tmpPath, out) &&
-              BmpToBmpConverter::bmpFileToBmpStream(file, out, renderer.getScreenWidth(), renderer.getScreenHeight(),
-                                                    crop, toneProfile);
+    bool ok = Storage.openFileForWrite("SLP", tmpPath, out);
+    if (ok) {
+      ok = isPngSleepImagePath(path)
+               ? PngToBmpConverter::pngFileToBmpStream(file, out, crop, toneProfile)
+               : BmpToBmpConverter::bmpFileToBmpStream(file, out, renderer.getScreenWidth(),
+                                                       renderer.getScreenHeight(), crop, toneProfile);
+    }
     if (out.isOpen()) ok = out.close() && ok;
     if (ok) ok = Storage.rename(tmpPath.c_str(), cachePath.c_str());
     if (!ok) {
-      LOG_ERR("SLP", "Failed to convert custom sleep BMP: %s", path.c_str());
+      LOG_ERR("SLP", "Failed to convert custom sleep image: %s", path.c_str());
       Storage.remove(tmpPath.c_str());
     }
   }
@@ -724,6 +716,7 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
     LOG_ERR("SLP", "Failed to render cached sleep BMP: %s", cachePath.c_str());
     Storage.remove(cachePath.c_str());
   }
+  if (isPngSleepImagePath(path)) return false;
   LOG_INF("SLP", "Drawing custom sleep BMP directly: %s", path.c_str());
   if (!Storage.openFileForRead("SLP", path, file)) return false;
   Bitmap bitmap(file, true, toneProfile);
@@ -740,31 +733,31 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
 
 void SleepActivity::renderCustomSleepScreen() const {
   const auto tryRenderSelection = [&](const SleepImageSelection& image) {
-    const bool displayed = renderCustomSleepBmp(image.path);
+    const bool displayed = renderCustomSleepImage(image.path);
     ImageFolderIndex::recordSleepAttempt(image.rotation, displayed);
     return displayed;
   };
 
   SleepImageSelection selection;
-  if (selectPinnedSleepImage(SleepImageMode::Custom, selection) && tryRenderSelection(selection)) {
+  if (selectPinnedSleepImage(selection) && tryRenderSelection(selection)) {
     return;
   }
 
-  if (selectRandomSleepImage(SleepImageMode::Custom, selection) && tryRenderSelection(selection)) {
+  const auto tryFolder = [&](const std::string& folder) {
+    if (!selectRandomSleepImage(selection, false, false, folder)) return false;
+    if (tryRenderSelection(selection)) return true;
+    return selectRandomSleepImage(selection, true, false, folder) && tryRenderSelection(selection);
+  };
+  if (tryFolder({})) return;
+  for (const auto* path : {"/sleep.bmp", "/sleep.png"}) {
+    if (Storage.exists(path) && renderCustomSleepImage(path)) return;
+  }
+  // Never substitute personal pictures for an explicitly chosen folder or favorite.
+  char pictures[32];
+  if (APP_STATE.preferredSleepFolderPath.empty() && APP_STATE.favoriteSleepImagePath.empty() &&
+      FsHelpers::resolveRootDirectoryIgnoreCase("/Pictures", pictures, sizeof(pictures)) && tryFolder(pictures)) {
     return;
   }
-
-  // A corrupt BMP should not make an otherwise valid custom folder fall back
-  // to the dark default screen. Re-scan only on this error path and choose
-  // from the files whose headers are valid.
-  if (!selection.path.empty() && selectRandomSleepImage(SleepImageMode::Custom, selection, true) &&
-      tryRenderSelection(selection)) {
-    return;
-  }
-
-  // Look for sleep.bmp on the root of the sd card to determine if we should
-  // render a custom sleep screen instead of the default.
-  if (renderCustomSleepBmp("/sleep.bmp")) return;
 
   renderDefaultSleepScreen();
 }
@@ -1374,11 +1367,11 @@ void SleepActivity::renderOverlaySleepScreen(Bitmap* cover) const {
     ImageFolderIndex::recordSleepAttempt(image.rotation, overlayDrawn);
   };
 
-  if (selectPinnedSleepImage(SleepImageMode::Overlay, selection)) {
+  if (selectPinnedSleepImage(selection)) {
     trySelectedOverlay(selection);
   }
   if (!overlayDrawn && !pngOverlayFallbackMustUseDefault &&
-      selectRandomSleepImage(SleepImageMode::Overlay, selection)) {
+      selectRandomSleepImage(selection)) {
     trySelectedOverlay(selection);
   }
 
@@ -1388,7 +1381,7 @@ void SleepActivity::renderOverlaySleepScreen(Bitmap* cover) const {
   // the root/default fallback: use BMP-only after a PNG failure, or validate
   // BMP headers after a failed BMP selection.
   if (!overlayDrawn && !pngOverlayFallbackMustUseDefault && overlayCandidateFailed && !selection.path.empty() &&
-      selectRandomSleepImage(SleepImageMode::Overlay, selection,
+      selectRandomSleepImage(selection,
                              /*validateBmpHeaders=*/!selection.isPng,
                              /*bmpOnly=*/selection.isPng)) {
     trySelectedOverlay(selection);

@@ -788,6 +788,13 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   bool shortPowerPressWakes() const { return shortPwrBtn == SLEEP || shortPwrBtn == WAKE_ONLY; }
 
+  void useCustomSleepImage() {
+    if (sleepScreen == CUSTOM || sleepScreen == COVER_CUSTOM || sleepScreen == OVERLAY || sleepScreen == COVER_OVERLAY)
+      return;
+    sleepScreen = CUSTOM;
+    saveToFile();
+  }
+
   bool usesQuickResumeSleep(bool fromTimeout) const {
     return sleepScreen == QUICK_RESUME || (fromTimeout && quickResumeSleepScreen == QUICK_RESUME_AFTER_TIMEOUT);
   }

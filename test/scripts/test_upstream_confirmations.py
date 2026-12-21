@@ -30,7 +30,6 @@ enum class StrId { STR_CANCEL, STR_PLUGIN_UNINSTALL };
 constexpr auto STR_PLUGIN_UNINSTALL_CONFIRM = "Uninstall %s and delete all of its files?";
 constexpr auto STR_PLUGIN_UNINSTALL_TITLE = "Uninstall plugin";
 constexpr auto STR_SET_SLEEP_COVER_CONFIRM = "Set sleep cover?";
-constexpr auto STR_PIN_PNG_WARNING = "Switch to Page Overlay";
 const char* tr(const char* value) { return value; }
 struct MappedInputManager {
   enum class Button { Confirm };
@@ -148,7 +147,7 @@ int main() {
   failAllocation = false;
   BmpViewerActivity image;
   image.confirmSetSleepCover();
-  assert(image.saves == 0 && image.confirmation->body.find("Switch") != std::string::npos);
+  assert(image.saves == 0 && image.confirmation->body == "sleep.png");
   image.callback({true});
   assert(image.saves == 0 && image.redraws == 1);
   image.confirmSetSleepCover();
