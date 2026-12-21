@@ -373,7 +373,7 @@ TEST(ReaderDrawerModelTest, CharacterSpacingReservesPreviewAndUsesSliderInput) {
   EXPECT_TRUE(readerDrawerSliderPreviewsText(ReaderDrawerPane::CharacterSpacing));
 }
 
-TEST(ReaderDrawerModel, TouchBookmarkTabOffersBookFusionForLinkedBooks) {
+TEST(ReaderDrawerModel, TouchBookmarkTabOffersBookFusionForLinkedAccounts) {
   ReaderDrawerAvailability available{};
   available.hasBookmarks = available.hasClippings = true;
   for (bool linked : {false, true}) {

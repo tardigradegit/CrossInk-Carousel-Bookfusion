@@ -88,6 +88,13 @@ class BookFusionSyncClient {
   static Error pollForToken(const char* deviceCode, char* outToken, size_t tokenMaxLen);
 
   // --- Progress ---
+  static bool shouldSendOnClose(const BookFusionPosition& local, const BookFusionPosition& remote, Error status) {
+    if (!(local.percentage > 0 && local.percentage <= 100 && local.pagePositionInBook >= 0 &&
+          local.pagePositionInBook <= 1 && local.chapterIndex >= 0)) return false;
+    if (status == NOT_FOUND) return true;
+    return status == OK && remote.percentage >= 0 && local.percentage > remote.percentage + 0.001f &&
+           local.pagePositionInBook >= remote.pagePositionInBook && local.chapterIndex >= remote.chapterIndex;
+  }
   static Error getProgress(uint32_t bookId, BookFusionPosition& out);
   static Error setProgress(uint32_t bookId, const BookFusionPosition& pos);
 

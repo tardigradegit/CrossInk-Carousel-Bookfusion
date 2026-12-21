@@ -201,10 +201,14 @@ BookFusionSyncClient::Error BookFusionSyncClient::getProgress(uint32_t bookId, B
       return JSON_ERROR;
     }
 
-    out.percentage = doc["percentage"] | 0.0f;
+    if (!doc["percentage"].is<float>() || !doc["chapter_index"].is<int>() ||
+        !doc["page_position_in_book"].is<float>()) return JSON_ERROR;
+    out.percentage = doc["percentage"].as<float>();
     out.chapterIndex = doc["chapter_index"] | 0;
     out.pagePositionInBook = doc["page_position_in_book"] | 0.0f;
 
+    if (out.percentage < 0 || out.percentage > 100 || out.chapterIndex < 0 ||
+        out.pagePositionInBook < 0 || out.pagePositionInBook > 1) return JSON_ERROR;
     LOG_DBG("BFS", "Remote progress: %.2f%%, chapter %d", out.percentage, out.chapterIndex);
     return OK;
   }

@@ -11,8 +11,7 @@
 /**
  * Syncs reading progress with BookFusion.
  *
- * Only works for books that have a BookFusion book_id sidecar
- * (i.e., books downloaded from BookFusion). Shows NOT_A_BF_BOOK otherwise.
+ * Unlinked books can be paired with an online edition or explicitly uploaded.
  *
  * Flow:
  *  1. Verify token + book_id exist (early-out if not)
@@ -25,13 +24,13 @@ class BookFusionSyncActivity final : public Activity {
  public:
   explicit BookFusionSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                   const std::shared_ptr<Epub>& epub, const std::string& epubPath, int currentSpineIndex,
-                                  int currentPage, int totalPagesInSpine)
+                                  int currentPage, int totalPagesInSpine, bool autoSend = false)
       : Activity("BookFusionSync", renderer, mappedInput),
         epub(epub),
         epubPath(epubPath),
         currentSpineIndex(currentSpineIndex),
         currentPage(currentPage),
-        totalPagesInSpine(totalPagesInSpine) {}
+        totalPagesInSpine(totalPagesInSpine), autoSend(autoSend) {}
 
   void onEnter() override;
   void onExit() override;
@@ -50,6 +49,7 @@ class BookFusionSyncActivity final : public Activity {
     SYNC_FAILED,
     NO_TOKEN,
     NOT_A_BF_BOOK,
+    FILE_SENT,
   };
 
   std::shared_ptr<Epub> epub;
@@ -57,6 +57,11 @@ class BookFusionSyncActivity final : public Activity {
   int currentSpineIndex;
   int currentPage;
   int totalPagesInSpine;
+  bool autoSend;
+  bool fileUpload = false;
+  void chooseBookAction(int option);
+  void uploadFile();
+  void connect();
 
   State state = WIFI_SELECTION;
   std::string statusMessage;

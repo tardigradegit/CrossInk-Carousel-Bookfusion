@@ -16,6 +16,8 @@
 #include <HalStorage.h>
 
 #include "BookFusionSyncActivity.h"
+#include "BookFusionTokenStore.h"
+#include "BookFusionBookIdStore.h"
 #if CROSSINK_SCALABLE_FONTS
 #include <HalScalableFont.h>
 #endif
@@ -2715,6 +2717,21 @@ void EpubReaderActivity::onEnter() {
   requestUpdate();
 }
 
+void EpubReaderActivity::closeWithBookFusion(std::function<void()> leaveReader) {
+  if (!BF_TOKEN_STORE.sendOnClose() || !epub || !section || activeFootnotePreview || footnoteDepth > 0 ||
+      currentSpineIndex < 0 ||
+      currentSpineIndex >= epub->getSpineItemsCount() || section->pageCount <= 0 ||
+      !BookFusionBookIdStore::loadBookId(epub->getPath().c_str())) {
+    leaveReader();
+    return;
+  }
+  pauseReadingPaceTimer("bookfusion_close");
+  saveReadingProgress();
+  startActivityForResult(std::make_unique<BookFusionSyncActivity>(
+      renderer, mappedInput, epub, epub->getPath(), currentSpineIndex, section->currentPage, section->pageCount, true),
+      [leaveReader](const ActivityResult&) { leaveReader(); });
+}
+
 void EpubReaderActivity::onExit() {
   sdFontSystem.setContentSizeScales({512, 192});
   sdFontSystem.setSettingsPersistenceCallback(nullptr, nullptr);
@@ -3669,10 +3686,10 @@ void EpubReaderActivity::loop() {
     std::string openPath;
     switch (endOfBookOptions->handleMenuInput(mappedInput, &openPath)) {
       case EndOfBookOptions::Action::OpenBook:
-        activityManager.goToReader(openPath);
+        closeWithBookFusion([openPath] { activityManager.goToReader(openPath); });
         return;
       case EndOfBookOptions::Action::GoHome:
-        onGoHome();
+        closeWithBookFusion([this] { onGoHome(); });
         return;
       case EndOfBookOptions::Action::LastPage:
         currentSpineIndex = std::max(epub->getSpineItemsCount() - 1, 0);
@@ -3786,7 +3803,7 @@ void EpubReaderActivity::loop() {
       if (!restoreSavedPosition(depth)) deferredFootnoteBackDepth = depth;
       return;
     }
-    onGoHome();
+    closeWithBookFusion([this] { onGoHome(); });
     return;
   }
 
@@ -4455,7 +4472,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
       break;
     }
     case EpubReaderMenuAction::GO_HOME: {
-      onGoHome();
+      closeWithBookFusion([this] { onGoHome(); });
       return;
     }
     case EpubReaderMenuAction::DELETE_STATS: {
@@ -5668,7 +5685,7 @@ void EpubReaderActivity::executeReaderQuickAction(CrossPointSettings::LONG_PRESS
       executeFootnoteQuickAction();
       break;
     case CrossPointSettings::LONG_MENU_FILE_BROWSER:
-      activityManager.goToFileBrowser(epub ? epub->getPath() : "");
+      closeWithBookFusion([this] { activityManager.goToFileBrowser(epub ? epub->getPath() : ""); });
       break;
     case CrossPointSettings::LONG_MENU_ROTATE_FLIP:
       applyOrientation(ReaderUtils::flippedOrientation(SETTINGS.orientation));
@@ -5685,7 +5702,7 @@ void EpubReaderActivity::executeReaderQuickAction(CrossPointSettings::LONG_PRESS
       }
       break;
     case CrossPointSettings::LONG_MENU_LIBRARY:
-      activityManager.goToLibrary();
+      closeWithBookFusion([] { activityManager.goToLibrary(); });
       break;
     case CrossPointSettings::LONG_MENU_CREATE_CLIPPING:
       startClipSelection();
@@ -6459,7 +6476,7 @@ bool EpubReaderActivity::handleEndOfBookPageTurn(const bool isForwardTurn) {
   if (endOfBookOptions && endOfBookOptions->menuActive()) return true;
 
   if (isForwardTurn) {
-    onGoHome();
+    closeWithBookFusion([this] { onGoHome(); });
   } else {
     currentSpineIndex = epub->getSpineItemsCount() - 1;
     nextPageNumber = 0;

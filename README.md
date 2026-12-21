@@ -47,13 +47,26 @@ See [Reading Stats Sync](docs/reading-stats-sync.md) for bulk sync, server compa
 4. Open the downloaded EPUB, open the reader menu, and tap the bookmark icon. Choose **BookFusion Sync** to compare **This Device** with **BookFusion**.
 5. Before switching devices, choose **Send progress to BookFusion** (or **Upload** if there is no previous position). Wait for **Progress uploaded!**. When returning to the Plus, choose **Use BookFusion progress** to move to your cloud position. Use Back to leave both positions unchanged.
 
-This sends the reading position manually. The EPUB must already be linked through a BookFusion download. Renaming or moving that file can break its link. Page numbers can differ between devices because their layouts differ.
+Page numbers may differ because devices lay out text differently. Compare percentages before choosing a direction.
+
+### EPUBs already on your SD card
+
+Open the EPUB and choose **Reader menu → bookmark tab → BookFusion Sync**. If the file has no link, choose one of these actions.
+
+- **Link existing book** opens the BookFusion library. Search for the same edition, select it and confirm. This leaves the SD file in place. You can then compare positions.
+- **Upload EPUB to BookFusion** asks for confirmation before sending the file, title and author. First enter the [BookFusion Calibre integration key](https://docs.bookfusion.com/docs/Calibre/) for the same account in **Settings → System → BookFusion Sync → Calibre API key**. After upload, tap to select and confirm the new entry in your library. File uploads and reading positions use different identifiers, so check the edition before linking. If an upload is rejected, check for an existing copy before retrying.
+
+### Send progress when closing
+
+Enable **Settings → System → BookFusion Sync → Send progress on close** to check the cloud position when leaving a linked EPUB through Back, Home or the library and browser shortcuts. The reader connects to Wi-Fi and sends a valid position only if the cloud has none or the reader is ahead. Cancel Wi-Fi to leave without sending. This setting defaults to off and does not upload files, move your current page, or run on power loss or sleep. Use **Use BookFusion progress** when resuming from another device.
+
+The reader stores the integration key and sign-in token obfuscated on the SD card. This is not encryption. Keep the card and backups private. Unlinking the account clears both credentials and resets automatic sending.
 
 On the Metalio Plus, opening BookFusion from File Transfer briefly restarts the reader in network mode to free memory for the secure connection. Back on the first page returns to Home or the open book. If the library fails to load from Settings, choose **Retry** to try network mode. A certificate error means the reader could not verify the server. Check that your Wi-Fi allows time synchronization.
 
 **Library opens but a download fails?** Select the book again to request a fresh link. If the reader shows an HTTP code, record it. For an SD card error, check that the card is writable and has room for the whole book alongside any existing copy. The reader replaces the old copy only after the transfer finishes.
 
-**Missing the BookFusion Sync action?** Check that your account is linked and you opened the original download. The device looks up the BookFusion ID by file path. Renaming or moving an EPUB breaks that association. A sideloaded copy still has the usual CrossPoint sync options.
+**Missing the BookFusion Sync action?** Check that your account is linked and you opened the original download. The device looks up the BookFusion ID by file path. After renaming or moving an EPUB, use **Link existing book** again.
 
 BookFusion API requests use the device certificate bundle. Keep SD card backups private because they contain the saved account token.
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <Epub.h>
 #include <Epub/FootnoteEntry.h>
 #include <Epub/Section.h>
@@ -479,6 +480,7 @@ class EpubReaderActivity final : public Activity {
   bool queueProgressSave(int spineIndex, int currentPage, int pageCount, bool forceSave = false);
   // Caller holds RenderLock, including the render-task low-memory path.
   bool checkpointReadingStatsBeforeRestart();
+  void closeWithBookFusion(std::function<void()> leaveReader);
   bool saveProgressBeforeRestart();
   bool saveReadingProgress();
   bool saveLinkStack() const;

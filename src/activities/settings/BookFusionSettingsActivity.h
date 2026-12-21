@@ -17,7 +17,7 @@ class BookFusionSettingsActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
 
-  static constexpr int MENU_ITEMS = 3;
+  static constexpr int MENU_ITEMS = 5;
 
  private:
   ButtonNavigator buttonNavigator;

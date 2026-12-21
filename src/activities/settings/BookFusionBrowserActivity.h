@@ -25,6 +25,8 @@ class BookFusionBrowserActivity final : public Activity {
         networkBoot(networkBoot),
         returnToReader(returnToReader) {}
 
+  // In link mode a selection saves the cloud ID without downloading the EPUB.
+  void linkTo(const std::string& path) { linkPath = path; }
   void onEnter() override;
   void onExit() override;
   void loop() override;
@@ -53,6 +55,8 @@ class BookFusionBrowserActivity final : public Activity {
   void showResults();
   std::vector<int> matchPages;
   std::string query;
+  std::string linkPath;
+  void confirmLink(int index);
   void openSearch();
   void queuePage(int page, std::string term);
 

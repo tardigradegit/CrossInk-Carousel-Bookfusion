@@ -12,6 +12,9 @@
 #include "BookFusionTokenStore.h"
 #include "MappedInputManager.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "activities/settings/BookFusionBrowserActivity.h"
+#include "activities/util/ConfirmationActivity.h"
+#include "network/BookFusionUpload.h"
 #include "components/TouchRegistry.h"
 #include "components/TouchHeaderBackButton.h"
 #include <TrustedTime.h>
@@ -65,17 +68,29 @@ void BookFusionSyncActivity::onWifiSelectionComplete(const bool success) {
   {
     RenderLock lock(*this);
     state = SYNCING;
-    statusMessage = tr(STR_FETCH_PROGRESS);
+    statusMessage = tr(fileUpload ? STR_BF_UPLOADING_FILE : STR_FETCH_PROGRESS);
   }
   requestUpdateAndWait();
 
-  performSync();
+  if (fileUpload)
+    uploadFile();
+  else
+    performSync();
 }
 
 void BookFusionSyncActivity::performSync() {
   if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
   localPosition = crossPointToBf(epub, {currentSpineIndex, currentPage, totalPagesInSpine});
   const auto result = BookFusionSyncClient::getProgress(bookId, remotePosition);
+
+  if (autoSend && (result == BookFusionSyncClient::OK || result == BookFusionSyncClient::NOT_FOUND)) {
+    if (BookFusionSyncClient::shouldSendOnClose(localPosition, remotePosition, result)) {
+      performUpload();
+    } else {
+      finish();
+    }
+    return;
+  }
 
   if (result == BookFusionSyncClient::NOT_FOUND) {
     {
@@ -129,6 +144,10 @@ void BookFusionSyncActivity::performUpload() {
     return;
   }
 
+  if (autoSend) {
+    finish();
+    return;
+  }
   wifiOff();
   {
     RenderLock lock(*this);
@@ -153,6 +172,60 @@ void BookFusionSyncActivity::onEnter() {
     return;
   }
 
+  connect();
+}
+
+void BookFusionSyncActivity::chooseBookAction(int option) {
+  if (option == 0) {
+    auto picker = std::make_unique<BookFusionBrowserActivity>(renderer, mappedInput);
+    picker->linkTo(epubPath);
+    startActivityForResult(std::move(picker), [this](const ActivityResult&) {
+      bookId = BookFusionBookIdStore::loadBookId(epubPath.c_str());
+      if (bookId) {
+        fileUpload = false;
+        connect();
+      } else {
+        requestUpdate();
+      }
+    });
+    return;
+  }
+  if (BF_TOKEN_STORE.getUploadKey().empty()) {
+    state = SYNC_FAILED;
+    statusMessage = tr(STR_BF_NEED_KEY);
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::make_unique<ConfirmationActivity>(renderer, mappedInput,
+      tr(STR_BF_UPLOAD_FILE), epub->getTitle()), [this](const ActivityResult& result) {
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    fileUpload = true;
+    connect();
+  });
+}
+
+void BookFusionSyncActivity::uploadFile() {
+  if (!trustedtime::trustedNow()) trustedtime::syncNow(5000);
+  const auto result = BookFusionUpload::send(epubPath, epub->getTitle(), epub->getAuthor(),
+                                             BF_TOKEN_STORE.getUploadKey());
+  wifiOff();
+  {
+    RenderLock lock(*this);
+    state = (result == BookFusionUpload::Sent || result == BookFusionUpload::Rejected) ? FILE_SENT : SYNC_FAILED;
+    switch (result) {
+      case BookFusionUpload::Sent: statusMessage = tr(STR_BF_FILE_SENT); break;
+      case BookFusionUpload::Rejected: statusMessage = tr(STR_BF_REJECTED); break;
+      case BookFusionUpload::AuthError: statusMessage = tr(STR_BF_BAD_KEY); break;
+      default: statusMessage = tr(STR_BF_FILE_FAILED); break;
+    }
+  }
+  requestUpdate();
+}
+
+void BookFusionSyncActivity::connect() {
   if (WiFi.status() == WL_CONNECTED) {
     onWifiSelectionComplete(true);
     return;
@@ -189,9 +262,15 @@ void BookFusionSyncActivity::render(RenderLock&&) {
   }
 
   if (state == NOT_A_BF_BOOK) {
-    renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) - 10, tr(STR_BF_NOT_A_BF_BOOK), true,
-                              EpdFontFamily::BOLD);
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    const int top = pageHeight / 2 - 90;
+    for (int i = 0; i < 2; ++i) {
+      const Rect box{20, top + 90 * i, pageWidth - 40, 78};
+      renderer.drawRoundedRect(box.x, box.y, box.width, box.height, selectedOption == i ? 4 : 1, 12, true);
+      renderer.drawCenteredText(UI_10_FONT_ID, box.y + (box.height - row) / 2,
+                                tr(i == 0 ? STR_BF_LINK_BOOK : STR_BF_UPLOAD_FILE));
+      TouchRegistry::getInstance().add(box, i, TouchRegistry::Item);
+    }
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer();
     return;
@@ -282,6 +361,13 @@ void BookFusionSyncActivity::render(RenderLock&&) {
     return;
   }
 
+  if (state == FILE_SENT) {
+    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 - row, statusMessage.c_str());
+    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + row, tr(STR_BF_LINK_BOOK));
+    renderer.displayBuffer();
+    return;
+  }
+
   if (state == SYNC_FAILED) {
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) - row, tr(STR_SYNC_FAILED_MSG), true, EpdFontFamily::BOLD);
     renderer.drawCenteredText(UI_10_FONT_ID, (pageHeight / 2) + 10, statusMessage.c_str());
@@ -293,7 +379,36 @@ void BookFusionSyncActivity::render(RenderLock&&) {
 }
 
 void BookFusionSyncActivity::loop() {
-  if (state == NO_TOKEN || state == NOT_A_BF_BOOK || state == SYNC_FAILED || state == UPLOAD_COMPLETE) {
+  if (state == NOT_A_BF_BOOK || state == FILE_SENT) {
+    if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
+      return;
+    }
+    int x, y;
+    if (state == FILE_SENT) {
+      if (mappedInput.wasScreenTapped(x, y) || mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+        state = NOT_A_BF_BOOK;
+        selectedOption = 0;
+        chooseBookAction(0);
+      }
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Up) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Down) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Left) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+      selectedOption ^= 1;
+      requestUpdate();
+    }
+    int item = -1;
+    if (mappedInput.wasItemTapped(item) && (item == 0 || item == 1))
+      chooseBookAction(item);
+    else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm))
+      chooseBookAction(selectedOption);
+    return;
+  }
+  if (state == NO_TOKEN || state == SYNC_FAILED || state == UPLOAD_COMPLETE) {
     int x, y;
     if (mappedInput.wasScreenTapped(x, y) || mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       ActivityResult result;

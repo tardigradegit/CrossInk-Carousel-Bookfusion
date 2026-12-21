@@ -28,6 +28,10 @@ class BookFusionTokenStore {
   const std::string& getToken() const { return accessToken; }
   bool hasToken() const { return !accessToken.empty(); }
   void clearToken();
+  const std::string& getUploadKey() const { return uploadKey; }
+  bool sendOnClose() const { return hasToken() && autoSend; }
+  bool setAutoSend(bool value);
+  bool setUploadKey(std::string value);
 
   friend bool BookFusionJsonIO::save(const BookFusionTokenStore&, const char*);
   friend bool BookFusionJsonIO::load(BookFusionTokenStore&, const char*);
@@ -37,6 +41,8 @@ class BookFusionTokenStore {
   BookFusionTokenStore() = default;
 
   std::string accessToken;
+  std::string uploadKey;
+  bool autoSend = false;
 };
 
 #define BF_TOKEN_STORE BookFusionTokenStore::getInstance()

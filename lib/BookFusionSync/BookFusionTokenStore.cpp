@@ -33,12 +33,31 @@ bool BookFusionTokenStore::loadFromFile() {
 }
 
 void BookFusionTokenStore::setToken(const std::string& token) {
+  if (accessToken != token) {
+    autoSend = false;
+    uploadKey.clear();
+  }
   accessToken = token;
   LOG_DBG("BFS", "BookFusion token set (%zu chars)", token.size());
 }
 
 void BookFusionTokenStore::clearToken() {
-  accessToken.clear();
+  setToken({});
   saveToFile();
   LOG_DBG("BFS", "BookFusion token cleared");
+}
+
+bool BookFusionTokenStore::setAutoSend(bool value) {
+  const bool old = autoSend;
+  autoSend = value;
+  if (saveToFile()) return true;
+  autoSend = old;
+  return false;
+}
+
+bool BookFusionTokenStore::setUploadKey(std::string value) {
+  uploadKey.swap(value);
+  if (saveToFile()) return true;
+  uploadKey.swap(value);
+  return false;
 }

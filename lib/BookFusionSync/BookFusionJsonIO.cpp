@@ -13,6 +13,9 @@ bool save(const BookFusionTokenStore& store, const char* path) {
   JsonDocument doc;
   doc["token_obf"] = obfuscation::obfuscateToBase64(store.accessToken);
 
+  doc["send_on_close"] = store.autoSend;
+  if (!store.uploadKey.empty()) doc["upload_obf"] = obfuscation::obfuscateToBase64(store.uploadKey);
+  if (doc.overflowed()) return false;
   String json;
   serializeJson(doc, json);
   return Storage.writeFile(path, json);
@@ -33,6 +36,12 @@ bool load(BookFusionTokenStore& store, const char* json) {
     return false;
   }
 
+  store.autoSend = doc["send_on_close"] | false;
+  store.uploadKey.clear();
+  if (doc["upload_obf"].is<const char*>()) {
+    store.uploadKey = obfuscation::deobfuscateFromBase64(doc["upload_obf"].as<const char*>(), &ok);
+    if (!ok) store.uploadKey.clear();
+  }
   LOG_DBG("BFS", "Loaded BookFusion token");
   return true;
 }

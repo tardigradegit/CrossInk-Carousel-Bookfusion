@@ -7,6 +7,7 @@
 #include "BookFusionBrowserActivity.h"
 #include "BookFusionTokenStore.h"
 #include "MappedInputManager.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -15,9 +16,12 @@ namespace {
 constexpr int LINK_INDEX = 0;
 constexpr int UNLINK_INDEX = 1;
 constexpr int BROWSE_INDEX = 2;
+constexpr int AUTO_INDEX = 3;
+constexpr int KEY_INDEX = 4;
 
 const StrId menuNames[BookFusionSettingsActivity::MENU_ITEMS] = {StrId::STR_BF_LINK_ACCOUNT, StrId::STR_BF_UNLINK,
-                                                                 StrId::STR_BF_BROWSE_LIBRARY};
+                                                                 StrId::STR_BF_BROWSE_LIBRARY, StrId::STR_BF_AUTO_SEND,
+                                                                 StrId::STR_BF_UPLOAD_KEY};
 }  // namespace
 
 void BookFusionSettingsActivity::onEnter() {
@@ -68,6 +72,16 @@ void BookFusionSettingsActivity::handleSelection() {
   } else if (selectedIndex == UNLINK_INDEX) {
     BF_TOKEN_STORE.clearToken();
     requestUpdate();
+  } else if (selectedIndex == AUTO_INDEX && BF_TOKEN_STORE.hasToken()) {
+    BF_TOKEN_STORE.setAutoSend(!BF_TOKEN_STORE.sendOnClose());
+    requestUpdate();
+  } else if (selectedIndex == KEY_INDEX && BF_TOKEN_STORE.hasToken()) {
+    startActivityForResult(std::make_unique<KeyboardEntryActivity>(
+        renderer, mappedInput, tr(STR_BF_UPLOAD_KEY), "", 128, InputType::Password),
+        [this](const ActivityResult& result) {
+          if (!result.isCancelled) BF_TOKEN_STORE.setUploadKey(std::get<KeyboardResult>(result.data).text);
+          requestUpdate();
+        });
   } else if (selectedIndex == BROWSE_INDEX) {
     if (BF_TOKEN_STORE.hasToken()) {
       startActivityForResult(std::make_unique<BookFusionBrowserActivity>(renderer, mappedInput),
@@ -101,9 +115,9 @@ void BookFusionSettingsActivity::render(RenderLock&&) {
         if (index == LINK_INDEX) {
           return BF_TOKEN_STORE.hasToken() ? std::string(tr(STR_BF_LINKED)) : std::string(tr(STR_BF_NOT_LINKED));
         }
-        if (index == BROWSE_INDEX && !BF_TOKEN_STORE.hasToken()) {
-          return std::string(tr(STR_BF_NOT_LINKED));
-        }
+        if (!BF_TOKEN_STORE.hasToken() && index >= BROWSE_INDEX) return tr(STR_BF_NOT_LINKED);
+        if (index == AUTO_INDEX) return tr(BF_TOKEN_STORE.sendOnClose() ? STR_ON : STR_OFF);
+        if (index == KEY_INDEX) return tr(BF_TOKEN_STORE.getUploadKey().empty() ? STR_OFF : STR_ON);
         return "";
       },
       true);

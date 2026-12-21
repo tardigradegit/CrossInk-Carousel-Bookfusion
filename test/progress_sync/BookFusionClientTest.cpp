@@ -49,6 +49,23 @@ TEST(BookFusion, SkipsUnmatchedPagesAndPreservesLastHitAtEnd) {
   EXPECT_EQ(result.books[0].id, 9u);
 }
 
+TEST(BookFusion, CloseOnlySendsValidProgressAheadOfCloud) {
+  const BookFusionPosition here{50, 0.5f, 5};
+  EXPECT_TRUE(Client::shouldSendOnClose(here, {}, Client::NOT_FOUND));
+  EXPECT_TRUE(Client::shouldSendOnClose(here, {40, 0.4f, 4}, Client::OK));
+  EXPECT_FALSE(Client::shouldSendOnClose(here, {60, 0.6f, 6}, Client::OK));
+  EXPECT_FALSE(Client::shouldSendOnClose(here, {40, 0.6f, 6}, Client::OK));
+  EXPECT_FALSE(Client::shouldSendOnClose(here, here, Client::OK));
+  EXPECT_FALSE(Client::shouldSendOnClose(here, {}, Client::NETWORK_ERROR));
+  EXPECT_FALSE(Client::shouldSendOnClose({}, {}, Client::NOT_FOUND));
+  fake = {};
+  BF_TOKEN_STORE.setToken("test");
+  BookFusionPosition remote;
+  fake.body = R"({"percentage":5})";
+  EXPECT_EQ(Client::getProgress(1, remote), Client::JSON_ERROR);
+  fake = {};
+}
+
 TEST(BookFusion, ReadsAndUploadsPositionOnlyOnRequest) {
   BF_TOKEN_STORE.setToken("test");
   fake = {};
@@ -64,7 +81,7 @@ TEST(BookFusion, ReadsAndUploadsPositionOnlyOnRequest) {
   EXPECT_FLOAT_EQ(remote.pagePositionInBook, 0.25f);
   EXPECT_TRUE(fake.sent.empty());
   fake.status = 201;
-  ASSERT_EQ(Client::setProgress(42, {50.5f, 8, 0.5f}), Client::OK);
+  ASSERT_EQ(Client::setProgress(42, {50.5f, 0.5f, 8}), Client::OK);
   EXPECT_NE(fake.sent.find(R"("percentage":50.5)"), std::string::npos);
   EXPECT_NE(fake.sent.find(R"("chapter_index":8)"), std::string::npos);
   EXPECT_NE(fake.sent.find(R"("page_position_in_book":0.5)"), std::string::npos);
