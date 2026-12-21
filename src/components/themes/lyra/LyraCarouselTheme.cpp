@@ -716,9 +716,9 @@ void LyraCarouselTheme::registerButtonMenuTouchTargets(const GfxRenderer& render
 Rect LyraCarouselTheme::statsRect(const GfxRenderer& renderer) {
   if (!SETTINGS.shouldTrackReadingStats() ||
       (SETTINGS.uiTheme != CrossPointSettings::LYRA_FLOW && SETTINGS.uiTheme != CrossPointSettings::LYRA_CAROUSEL))
-    return {};
+    return Rect{};
   const auto safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  if (safe.width < 576 || safe.height < 1100) return {};
+  if (safe.width < 576 || safe.height < 1100) return Rect{};
   return Rect{safe.x + 28, safe.y + 720, safe.width - 56, 116};
 }
 #endif
