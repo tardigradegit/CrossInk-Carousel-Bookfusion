@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
 #include <BatteryMonitor.h>
+#include <HalGPIO.h>
 #endif
 #include <HalStorage.h>
 #include <I18n.h>
@@ -78,8 +79,8 @@ void UsbDriveActivity::loop() {
     State nextState = static_cast<State>(storageState);
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
     const auto now = millis();
-    if ((nextState == State::Connected || nextState == State::Accessed || nextState == State::WaitingForHost) &&
-        cable.due(now)) {
+    // Leave charger I2C alone until TinyUSB has actually mounted.
+    if ((nextState == State::Connected || nextState == State::Accessed) && cable.due(now)) {
       static const BatteryMonitor battery;
       bool known = false;
       const bool powered = battery.isExternalPowerPresent(&known);
@@ -134,6 +135,13 @@ void UsbDriveActivity::loop() {
 
   const bool canExitWithInput = state == State::WaitingForHost || state == State::IoError;
   if (canExitWithInput) {
+    // The exclusive storage loop bypasses the global physical Home handler.
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+    if (gpio.wasHomeKeyTapped()) {
+      restartToHome();
+      return;
+    }
+#endif
     if (TouchHeaderBackButton::wasTapped(mappedInput, renderer) ||
         mappedInput.wasPressed(MappedInputManager::Button::Back) ||
         mappedInput.wasPressed(MappedInputManager::Button::Power) || mappedInput.wasHomeGesture()) {

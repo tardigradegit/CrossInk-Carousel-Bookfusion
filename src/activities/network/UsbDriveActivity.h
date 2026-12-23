@@ -16,6 +16,10 @@ class UsbDriveActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+    // Keep the USB clock stable while the host is enumerating the Plus.
+    if (state == State::WaitingForHost) return true;
+#endif
     return state == State::Connected || state == State::Accessed || forcedDisconnectRequested ||
            (!startFailed && state == State::IoError);
   }

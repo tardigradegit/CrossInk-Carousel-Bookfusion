@@ -9,6 +9,9 @@
 #include <esp_heap_caps.h>
 #if FREEINK_CAP_USB_MSC
 #include <UsbMassStorage.h>
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <BoardConfig.h>
+#endif
 #endif
 
 #include <cassert>
@@ -176,7 +179,16 @@ bool HalStorage::beginUsbDrive() {
     LOG_ERR("USB", "USB Drive requires a mounted SD filesystem");
     return false;
   }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Switch away from serial before enabling the MSC pull-up. An already
+  // connected PC needs a distinct detach interval between the two devices.
+  freeink::metalioplus::routeUsbToOtg(true);
+  delay(300);
+#endif
   if (!usbDriveContext->massStorage.begin(blockDevice)) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    freeink::metalioplus::routeUsbToOtg(false);
+#endif
     LOG_ERR("USB", "USB Drive MSC initialization failed");
     if (!SDCard.begin()) {
       LOG_ERR("USB", "Unable to remount SD card after USB Drive startup failure");
