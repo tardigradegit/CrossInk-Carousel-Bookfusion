@@ -1,6 +1,9 @@
 #include "UsbDriveActivity.h"
 
 #include <Arduino.h>
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+#include <BatteryMonitor.h>
+#endif
 #include <HalStorage.h>
 #include <I18n.h>
 #include <LibraryBuilder.h>
@@ -19,6 +22,9 @@ void UsbDriveActivity::onEnter() {
   Activity::onEnter();
   state = State::Unsupported;
   preparing = true;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+  cable = {};
+#endif
   startFailed = false;
   restartRequested = false;
   forcedDisconnectRequested = false;
@@ -69,7 +75,20 @@ void UsbDriveActivity::loop() {
 #ifndef SIMULATOR
   if (!startFailed) {
     const auto storageState = Storage.usbDriveState();
-    const State nextState = static_cast<State>(storageState);
+    State nextState = static_cast<State>(storageState);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    const auto now = millis();
+    if ((nextState == State::Connected || nextState == State::Accessed || nextState == State::WaitingForHost) &&
+        cable.due(now)) {
+      static const BatteryMonitor battery;
+      bool known = false;
+      const bool powered = battery.isExternalPowerPresent(&known);
+      if (cable.observe(now, known, powered)) {
+        LOG_INF("USB", "Cable removed while USB stack still active");
+        nextState = State::Disconnected;
+      }
+    }
+#endif
     if (nextState != state) {
       const bool messageChanged = state != State::Connected || nextState != State::Accessed;
       state = nextState;

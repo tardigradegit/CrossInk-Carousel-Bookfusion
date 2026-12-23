@@ -1,6 +1,9 @@
 #pragma once
 
 #include "activities/Activity.h"
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+#include "UsbCableMonitor.h"
+#endif
 #include "activities/ScreenTransitionRefresh.h"
 
 class UsbDriveActivity final : public Activity {
@@ -28,6 +31,9 @@ class UsbDriveActivity final : public Activity {
   void restartToHome();
   void renderMessage(const char* message, const char* detail = nullptr) const;
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS && !defined(SIMULATOR)
+  UsbCableMonitor cable;
+#endif
   State state = State::Unsupported;
   bool preparing = true;
   bool startFailed = false;
